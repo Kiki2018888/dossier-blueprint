@@ -1,0 +1,17 @@
+{
+  "title": "零点密电",
+  "format": "9:16",
+  "case": { "no": "A-0917", "level": "机密", "date": "1962.10.27" },
+  "shots": [
+    { "type": "cover", "title": "零点密电", "subtitle": "一份没有寄出的电报", "say": "这封电报，本该在零点前发出。" },
+    { "type": "telegram", "from": "钟楼", "to": "灯塔", "code": "3946 0186 4801 1129 2052 7230", "plain": "今夜零点换防", "say": "发报人只写了六个字。" },
+    { "type": "device", "kind": "rotor", "title": "转子密码机", "labels": ["第一转子", "第二转子", "第三转子", "主轴"], "note": "每按一键转一格", "say": "真正的密钥，藏在这三只转子里。" },
+    { "type": "cipher", "title": "移位七格", "text": "ZERO HOUR", "shift": 7, "say": "零点，被移了七格。" },
+    { "type": "profile", "name": "陆衡", "code": "代号：钟楼", "photo": "man", "fields": [["职务", "港务局译电员"], ["掌握", "全部转子编号"], ["接头人", "[[灯塔]]"]], "note": "当晚十一点离开办公室，**未归**。", "stamp": "失联", "say": "发报人陆衡，那晚之后再没出现。" },
+    { "type": "diagram", "title": "情报流向", "layout": "chain", "nodes": [{ "id": "a", "label": "钟楼", "sub": "发报" }, { "id": "b", "label": "截获", "sub": "监听站" }, { "id": "c", "label": "破译", "sub": "四小时" }, { "id": "d", "label": "灯塔", "sub": "未收到" }], "edges": [["a", "b", "23:40"], ["b", "c"], ["c", "d", "中断"]], "focus": "b", "note": "电报被截在半路", "say": "电报没有到灯塔手里，而是被人截了。" },
+    { "type": "evidence", "items": [{ "kind": "photo", "subject": "street", "title": "钟楼下" }, { "kind": "clip", "title": "港区停电", "text": "昨夜零时起全港停电两小时" }, { "kind": "note", "title": "值班记录", "text": "23:52 有人借用电话" }, { "kind": "ticket", "title": "渡轮", "text": "00:30 · 末班" }], "conclusion": "他上了末班渡轮", "circle": 3, "say": "停电、电话、末班渡轮，线索串起来了。" },
+    { "type": "map", "title": "最后路线", "seed": 11, "stops": [{ "label": "港务局", "note": "23:00" }, { "label": "钟楼", "note": "23:40" }, { "label": "电话亭", "note": "23:52" }, { "label": "渡口", "note": "00:30" }], "note": "渡口之后没有记录", "say": "他走的最后一段路，只有四个点。" },
+    { "type": "document", "heading": "截获报告", "lines": ["十月二十七日二十三时四十分，截获**钟楼**发往灯塔电报一份。", "经四小时破译，内容为换防时间。", "发报人去向不明，建议[[封锁渡口]]。"], "mark": "已迟", "stamp": "机密", "say": "破译出来时，已经过了零点。" },
+    { "type": "close", "line": "陆衡 · 下落不明", "say": "那封电报，再也没人收到。" }
+  ]
+}

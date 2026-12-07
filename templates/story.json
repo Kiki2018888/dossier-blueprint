@@ -1,0 +1,13 @@
+{
+  "title": "改成片名",
+  "format": "9:16",
+  "case": { "no": "A-0001", "level": "绝密", "date": "1950.01.01" },
+  "shots": [
+    { "type": "cover", "title": "片名四到六字", "subtitle": "地点 · 年代", "say": "开场一句：这是一份什么档案。" },
+    { "type": "telegram", "from": "发报人", "to": "收报人", "code": "1234 5678 9012 3456", "plain": "四字暗号", "say": "交代这封电报从哪来。" },
+    { "type": "cipher", "title": "加密方法", "text": "MEET AT DAWN", "shift": 3, "say": "解释它是怎么加密的。" },
+    { "type": "map", "title": "接头路线", "seed": 1, "stops": [{ "label": "起点", "note": "20:00" }, { "label": "中转", "note": "20:30" }, { "label": "终点", "note": "21:00" }], "say": "交代路线和时间。" },
+    { "type": "evidence", "items": [{ "kind": "photo", "subject": "street", "title": "现场" }, { "kind": "note", "title": "记录", "text": "一条关键线索" }, { "kind": "ticket", "title": "沪 → 宁", "text": "06:10 · 3车" }], "conclusion": "一句结论", "circle": 2, "say": "证据指向一个结论。" },
+    { "type": "close", "line": "结局一句话", "say": "收尾一句，留一点悬念。" }
+  ]
+}

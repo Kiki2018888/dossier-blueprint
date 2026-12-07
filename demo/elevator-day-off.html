@@ -1,0 +1,3519 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>密档蓝图</title>
+<style>
+  :root { color-scheme: dark; background: #121110; color: #ece3cc; font: 15px system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 20px; }
+  main { width: min(100%, var(--screen-width, 960px)); }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin: 0 0 10px; }
+  h1 { margin: 0; font: 700 clamp(18px, 3.4vw, 26px) "Noto Serif CJK SC", "Songti SC", SimSun, serif; letter-spacing: .12em; }
+  h1::before { content: ""; display: inline-block; width: .5em; height: .5em; margin-right: .5em; background: #b3302a; vertical-align: .1em; }
+  #shot { color: #a59c86; text-align: right; font: 13px "Courier New", monospace; }
+  canvas { display: block; width: 100%; height: auto; background: #24221d; box-shadow: 0 12px 40px #0008; }
+  canvas:fullscreen { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  button { min-height: 32px; padding: 4px 10px; background: #2a2723; color: #ece3cc; border: 1px solid #4a453c; border-radius: 3px; cursor: pointer; font: 13px system-ui, sans-serif; }
+  button:hover { background: #38342d; }
+  :focus-visible { outline: 2px solid #ece3cc; outline-offset: 2px; }
+  input { flex: 1 1 120px; min-width: 70px; accent-color: #b3302a; cursor: pointer; }
+  output { color: #c9bfa6; font: 13px "Courier New", monospace; white-space: nowrap; }
+  .capture { display: block; padding: 0; }
+  .capture main { width: max-content; }
+  .capture header, .capture nav { display: none; }
+  .capture canvas { width: auto; max-width: none; box-shadow: none; }
+</style>
+<main>
+  <header><h1 id="title"></h1><span id="shot"></span></header>
+  <canvas id="film"></canvas>
+  <nav aria-label="播放控制">
+    <button id="toggle" type="button">暂停</button>
+    <button id="back" type="button" aria-label="上一帧">−1 帧</button>
+    <button id="next" type="button" aria-label="下一帧">+1 帧</button>
+    <input id="timeline" type="range" aria-label="进度">
+    <output id="time"></output>
+    <button id="fullscreen" type="button">全屏</button>
+  </nav>
+</main>
+<script>
+window.addEventListener('error', event => { window.__error = event.message + ' (' + (event.lineno || '?') + ')'; });
+</script>
+<script>
+// 密档蓝图 · 核心：色板、字体、缓动、随机、文字排版、纹理、问题探针。
+// 所有审美决定都在这里写死。剧本（story.json）只能引用，不能改。
+const DB = {};
+
+// ───── 色板 ─────────────────────────────────────────────
+// 档案面：深色桌面 + 牛皮纸 + 米白纸 + 墨黑；蓝图面：普鲁士蓝 + 粉笔白。
+// 两面共用唯一强调色：红（档案面印泥红 / 蓝图面红笔）。
+DB.C = {
+  desk: '#24221d', deskLight: '#3b362c',
+  kraft: '#c39a5d', kraftDark: '#9b7442', kraftLight: '#d4b27b', kraftEdge: '#86632f',
+  paper: '#ece3cc', paperWarm: '#e8dcbf', telegram: '#e4dfc0', card: '#f0e9d8',
+  ink: '#221f1b', inkSoft: '#5e574b', inkFaint: '#8d846f', rule: '#b9ad92',
+  red: '#b3302a', redDeep: '#8f211c',
+  redact: '#151311',
+  bp: '#173c6a', bpDeep: '#0f2a4d', bpLine: '#e8eff8', bpDim: 'rgba(232,239,248,.55)',
+  bpFaint: 'rgba(232,239,248,.13)', bpGhost: 'rgba(232,239,248,.06)', bpRed: '#ff6a55',
+  scan: '#d6efff',
+};
+
+// ───── 字体 ─────────────────────────────────────────────
+// 按系统依次回退。Codex 不要自己写 font 字符串，只用 DB.font(种类, 字号, 字重)。
+DB.FAMILY = {
+  type: '"Courier Prime","Courier New",Courier,"Liberation Mono","FangSong","STFangsong","仿宋","Noto Serif CJK SC","Source Han Serif SC","Songti SC","SimSun",serif',
+  serif: '"Noto Serif CJK SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif',
+  hand: '"KaiTi","STKaiti","Kaiti SC","楷体","AR PL UKai CN","Noto Serif CJK SC",serif',
+  head: '"Bahnschrift","DIN Condensed","DIN Alternate","Arial Narrow","Liberation Sans Narrow","Noto Sans CJK SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif',
+  // 蓝图：西文等宽 + 中文长仿宋（工程制图国标字体）
+  tech: '"JetBrains Mono","SF Mono",Consolas,Menlo,"DejaVu Sans Mono","FangSong","STFangsong","仿宋","Noto Serif CJK SC","Source Han Serif SC","Songti SC",monospace',
+};
+DB.font = (kind, size, weight = 400) => weight + ' ' + Math.round(size * 10) / 10 + 'px ' + DB.FAMILY[kind];
+
+// ───── 数学与缓动 ───────────────────────────────────────
+DB.clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+DB.lerp = (a, b, t) => a + (b - a) * t;
+DB.seg = (t, a, b) => DB.clamp((t - a) / (b - a));
+DB.E = {
+  lin: t => t,
+  out: t => 1 - (1 - t) ** 3,
+  in: t => t * t * t,
+  inOut: t => (t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2),
+  back: t => 1 + 2.4 * (t - 1) ** 3 + 1.4 * (t - 1) ** 2,
+  // 盖章：快速砸下，略压扁再回弹
+  slam: t => (t < .55 ? 1.9 - .95 * DB.E.in(t / .55) : .95 + .05 * DB.E.out((t - .55) / .45)),
+};
+DB.hash = (a, b = 0) => {
+  let h = (Math.imul(a | 0, 0x27d4eb2d) ^ Math.imul((b | 0) + 0x9e3779b9, 0x85ebca6b)) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0;
+  h = Math.imul(h ^ (h >>> 12), 0x297a2d39) >>> 0;
+  return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
+};
+DB.rng = seed => {
+  let s = (seed | 0) * 7919 + 13;
+  return () => DB.hash(s++, seed);
+};
+DB.strSeed = str => [...String(str)].reduce((h, c) => (Math.imul(h, 31) + c.codePointAt(0)) | 0, 7);
+
+// ───── 问题探针：引擎发现的问题交给 check.mjs ─────────────
+DB.issues = [];
+DB.issue = (kind, label, detail) => {
+  if (!DB.issues.some(i => i.kind === kind && i.label === label)) DB.issues.push({ kind, label, detail });
+};
+
+// ───── 文字：标记、计时、排版 ──────────────────────────
+// 标记：[[文字]] 涂黑；**文字** 红笔强调。
+DB.Text = {};
+DB.Text.parse = input => {
+  let str = input;
+  const runs = [];
+  const re = /\[\[(.+?)\]\]|\*\*(.+?)\*\*/g;
+  let last = 0;
+  let m;
+  str = String(str).replace(/\n/g, ' ');
+  while ((m = re.exec(str))) {
+    if (m.index > last) runs.push({ text: str.slice(last, m.index) });
+    runs.push(m[1] !== undefined ? { text: m[1], redact: true } : { text: m[2], red: true });
+    last = re.lastIndex;
+  }
+  if (last < str.length) runs.push({ text: str.slice(last) });
+  return runs;
+};
+DB.Text.plain = str => DB.Text.parse(str).map(r => r.text).join('');
+DB.Text.isWide = c => /[⺀-鿿豈-﫿＀-￯　-〿]/.test(c);
+// 打字时长：中文 11 字/秒，西文数字 26 字/秒，标点稍停。纯函数，node 端也用。
+DB.Text.typeTime = (str, speed = 1) => {
+  let t = 0;
+  for (const c of DB.Text.plain(str)) {
+    if (/[，。；：！？、,.;:!?]/.test(c)) t += .14;
+    else if (c === ' ') t += .03;
+    else t += DB.Text.isWide(c) ? 1 / 11 : 1 / 26;
+  }
+  return t / speed;
+};
+DB.Text.readTime = str => {
+  let n = 0;
+  for (const c of DB.Text.plain(str)) n += DB.Text.isWide(c) ? 1 : .4;
+  return n / 4.6 + .8;
+};
+
+const HANG = '，。、；：！？）」』”’》…,.;:!?)';
+const measureCache = new Map();
+DB.Text.adv = (ctx, font, c) => {
+  const key = font + '\u0001' + c;
+  let w = measureCache.get(key);
+  if (w === undefined) {
+    ctx.font = font;
+    w = ctx.measureText(c).width;
+    measureCache.set(key, w);
+  }
+  return w;
+};
+
+// 排版：返回 { lines:[{glyphs:[{c,x,w,red,redact,i,at}], width}], size, lineH, ok }
+// opts: kind, size, min, weight, maxW, maxLines, lineH(倍数), track(字距, em), type(是否计算打字时刻)
+const layoutCache = new Map();
+DB.Text.layout = (ctx, str, opts) => {
+  const key = JSON.stringify([str, opts]);
+  if (layoutCache.has(key)) return layoutCache.get(key);
+  const { kind = 'type', weight = 400, maxW = 1e9, maxLines = 99, lineH = 1.5, track = 0 } = opts;
+  const min = opts.min ?? opts.size * .72;
+  let result;
+  for (let size = opts.size; ; size = Math.max(min, size * .94)) {
+    result = DB.Text._wrap(ctx, str, DB.font(kind, size, weight), size, maxW, track);
+    result.size = size;
+    result.lineH = size * lineH;
+    result.ok = result.lines.length <= maxLines;
+    if (result.ok || size <= min) break;
+  }
+  if (!result.ok) {
+    result.lines = result.lines.slice(0, maxLines);
+    const lastLine = result.lines[maxLines - 1];
+    if (lastLine?.glyphs.length) lastLine.glyphs[lastLine.glyphs.length - 1].c = '…';
+    DB.issue('文字放不下', DB.Text.plain(str).slice(0, 14) + '…', '已缩到最小字号仍超出 ' + maxLines + ' 行。请删减这段文字');
+  }
+  if (result.size < opts.size * .86 && result.ok) {
+    DB.issue('文字偏多', DB.Text.plain(str).slice(0, 14) + '…', '字号被压缩到 ' + Math.round(result.size / opts.size * 100) + '%。建议删减');
+  }
+  // 打字时刻（相对开始，秒）
+  let t = 0;
+  let i = 0;
+  for (const line of result.lines) {
+    for (const g of line.glyphs) {
+      g.i = i++;
+      g.at = t;
+      t += (/[，。；：！？、,.;:!?]/.test(g.c) ? .14 : g.c === ' ' ? .03 : DB.Text.isWide(g.c) ? 1 / 11 : 1 / 26) / (opts.speed || 1);
+    }
+    t += .08 / (opts.speed || 1);
+  }
+  result.typeEnd = t;
+  result.count = i;
+  layoutCache.set(key, result);
+  return result;
+};
+DB.Text._wrap = (ctx, str, font, size, maxW, track) => {
+  const glyphs = [];
+  for (const run of DB.Text.parse(str)) {
+    for (const c of run.text) glyphs.push({ c, red: !!run.red, redact: !!run.redact, w: DB.Text.adv(ctx, font, c) + track * size });
+  }
+  // 分词：西文单词与数字串作为整体
+  const tokens = [];
+  for (const g of glyphs) {
+    const prev = tokens[tokens.length - 1];
+    const latin = /[A-Za-z0-9'’\-.#:/%]/.test(g.c) && !DB.Text.isWide(g.c);
+    if (latin && prev && prev.latin) prev.items.push(g);
+    else tokens.push({ latin, items: [g] });
+  }
+  const lines = [{ glyphs: [], width: 0 }];
+  for (const token of tokens) {
+    const w = token.items.reduce((s, g) => s + g.w, 0);
+    let line = lines[lines.length - 1];
+    const hang = token.items.length === 1 && HANG.includes(token.items[0].c);
+    if (line.width + w > maxW && line.glyphs.length && !hang) {
+      if (token.items.length === 1 && token.items[0].c === ' ') continue;
+      line = { glyphs: [], width: 0 };
+      lines.push(line);
+    }
+    for (const g of token.items) {
+      if (!line.glyphs.length && g.c === ' ') continue;
+      line.glyphs.push({ ...g, x: line.width });
+      line.width += g.w;
+    }
+  }
+  return { lines: lines.filter((l, i) => l.glyphs.length || i === 0), font };
+};
+
+// 画排好的文字。opts: x, y(首行基线), color, redColor, typeFrom(开始打字的时刻), t(当前时刻),
+// typed(是否逐字打出), jitter(打字机抖动), redactAt(涂黑开始时刻), underlineAt, align('left'|'center'|'right'), alpha
+DB.Text.draw = (ctx, L, o) => {
+  const t = o.t ?? 1e9;
+  const typeFrom = o.typeFrom ?? -1e9;
+  const elapsed = t - typeFrom;
+  const font = DB.font(o.kind || 'type', L.size, o.weight || 400);
+  ctx.save();
+  ctx.font = font;
+  ctx.textBaseline = 'alphabetic';
+  let lastGlyph = null;
+  L.lines.forEach((line, li) => {
+    const y = o.y + li * L.lineH;
+    const dx = o.align === 'center' ? -line.width / 2 : o.align === 'right' ? -line.width : 0;
+    for (const g of line.glyphs) {
+      if (o.typed && g.at > elapsed) continue;
+      const x = o.x + dx + g.x;
+      const r1 = DB.hash(g.i + 3, 17);
+      const r2 = DB.hash(g.i + 5, 29);
+      ctx.globalAlpha = (o.alpha ?? 1) * (o.jitter ? .8 + .2 * r1 : 1);
+      ctx.fillStyle = g.red ? (o.redColor || DB.C.red) : (o.color || DB.C.ink);
+      ctx.fillText(g.c, x, y + (o.jitter ? (r2 - .5) * L.size * .05 : 0));
+      lastGlyph = { x: x + g.w, y };
+    }
+  });
+  ctx.globalAlpha = o.alpha ?? 1;
+  // 打字光标
+  if (o.typed && elapsed >= 0 && elapsed < L.typeEnd + .5 && lastGlyph && Math.floor(t * 3.2) % 2 === 0) {
+    ctx.fillStyle = o.color || DB.C.ink;
+    ctx.fillRect(lastGlyph.x + 2, lastGlyph.y - L.size * .78, L.size * .5, L.size * .9);
+  }
+  // 涂黑与红笔下划线：按行合并成段
+  const spans = DB.Text.spans(L, o);
+  if (o.redactAt !== undefined) {
+    spans.filter(s => s.redact).forEach((s, k) => {
+      const p = DB.E.out(DB.seg(t, o.redactAt + k * .16, o.redactAt + k * .16 + .28));
+      if (p <= 0) return;
+      ctx.fillStyle = o.redactColor || DB.C.redact;
+      const h = L.size * 1.02;
+      const y0 = s.y - L.size * .84;
+      ctx.beginPath();
+      const w = (s.x2 - s.x1 + L.size * .2) * p;
+      const x0 = s.x1 - L.size * .1;
+      ctx.moveTo(x0, y0 + 1.5);
+      ctx.lineTo(x0 + w, y0);
+      ctx.lineTo(x0 + w + .5, y0 + h);
+      ctx.lineTo(x0 - .5, y0 + h - 1);
+      ctx.fill();
+    });
+  }
+  if (o.underlineAt !== undefined) {
+    spans.filter(s => s.red).forEach((s, k) => {
+      const p = DB.E.inOut(DB.seg(t, o.underlineAt + k * .2, o.underlineAt + k * .2 + .45));
+      if (p <= 0) return;
+      DB.penLine(ctx, s.x1 - 3, s.y + L.size * .2, s.x2 + 3, s.y + L.size * .16, p, o.redColor || DB.C.red, Math.max(2.2, L.size * .08), g => g, k + 11);
+    });
+  }
+  ctx.restore();
+  return lastGlyph;
+};
+DB.Text.spans = (L, o) => {
+  const out = [];
+  L.lines.forEach((line, li) => {
+    const y = o.y + li * L.lineH;
+    const dx = o.align === 'center' ? -line.width / 2 : o.align === 'right' ? -line.width : 0;
+    let cur = null;
+    for (const g of line.glyphs) {
+      const flag = g.redact ? 'redact' : g.red ? 'red' : '';
+      if (cur && cur.flag === flag) cur.x2 = o.x + dx + g.x + g.w;
+      else {
+        cur = { flag, redact: g.redact, red: g.red, x1: o.x + dx + g.x, x2: o.x + dx + g.x + g.w, y };
+        out.push(cur);
+      }
+    }
+  });
+  return out.filter(s => s.flag);
+};
+DB.Text.height = L => (L.lines.length - 1) * L.lineH + L.size;
+
+// 红笔手写：楷体逐字从左向右显现
+DB.hand = (ctx, L, o) => {
+  const t = o.t ?? 1e9;
+  const per = o.per ?? .085;
+  ctx.save();
+  ctx.font = DB.font('hand', L.size, o.weight || 400);
+  ctx.fillStyle = o.color || DB.C.red;
+  ctx.textBaseline = 'alphabetic';
+  L.lines.forEach((line, li) => {
+    const y = o.y + li * L.lineH;
+    const dx = o.align === 'center' ? -line.width / 2 : o.align === 'right' ? -line.width : 0;
+    for (const g of line.glyphs) {
+      const p = DB.seg(t, o.from + g.i * per, o.from + g.i * per + per * 1.6);
+      if (p <= 0) continue;
+      const x = o.x + dx + g.x;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x - 2, y - L.size * 1.1, (g.w + 4) * p, L.size * 1.5);
+      ctx.clip();
+      ctx.globalAlpha = (o.alpha ?? 1) * .92;
+      ctx.fillText(g.c, x, y + (DB.hash(g.i, 41) - .5) * L.size * .08);
+      ctx.restore();
+    }
+  });
+  ctx.restore();
+};
+DB.handTime = (L, per = .085) => L.count * per + .2;
+
+// 红笔线：略带抖动的手绘线，p 为画出进度
+DB.penLine = (ctx, x1, y1, x2, y2, p, color, width, _, seed = 1) => {
+  if (p <= 0) return;
+  const n = 16;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let i = 0; i <= n * p; i++) {
+    const k = i / n;
+    const wob = Math.sin(k * 7 + seed) * width * .25 + (DB.hash(i, seed) - .5) * width * .3;
+    const x = DB.lerp(x1, x2, k);
+    const y = DB.lerp(y1, y2, k) + wob;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+  ctx.restore();
+};
+
+// 红笔圈：手绘椭圆，首尾略交叠
+DB.penCircle = (ctx, cx, cy, rx, ry, p, color, width, seed = 3) => {
+  if (p <= 0) return;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  const n = 48;
+  const a0 = -2.2 + DB.hash(seed, 2) * .6;
+  for (let i = 0; i <= n * p; i++) {
+    const k = i / n;
+    const a = a0 + k * Math.PI * 2.18;
+    const r = 1 + .05 * Math.sin(k * 5 + seed) + k * .06;
+    const x = cx + Math.cos(a) * rx * r;
+    const y = cy + Math.sin(a) * ry * r;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+  ctx.restore();
+};
+
+// ───── 纹理（离屏缓存）───────────────────────────────────
+DB.cache = new Map();
+DB.canvas = (w, h) => {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  return c;
+};
+DB.cached = (key, make) => {
+  if (!DB.cache.has(key)) DB.cache.set(key, make());
+  return DB.cache.get(key);
+};
+// 纸纤维噪点贴图（multiply 叠加）
+DB.paperTile = () => DB.cached('paperTile', () => {
+  const s = 384;
+  const c = DB.canvas(s, s);
+  const g = c.getContext('2d');
+  const img = g.createImageData(s, s);
+  const r = DB.rng(5);
+  for (let i = 0; i < s * s; i++) {
+    const v = 236 + r() * 19 - (r() < .012 ? 40 * r() : 0);
+    img.data[i * 4] = v;
+    img.data[i * 4 + 1] = v - 2;
+    img.data[i * 4 + 2] = v - 6;
+    img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  g.strokeStyle = 'rgba(120,100,70,.10)';
+  g.lineWidth = .7;
+  for (let i = 0; i < 160; i++) {
+    const x = r() * s;
+    const y = r() * s;
+    const a = r() * Math.PI;
+    const l = 4 + r() * 14;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.quadraticCurveTo(x + Math.cos(a) * l * .5 + r() * 3, y + Math.sin(a) * l * .5, x + Math.cos(a) * l, y + Math.sin(a) * l);
+    g.stroke();
+  }
+  return c;
+});
+// 全屏颗粒（逐帧偏移）
+DB.grainTile = () => DB.cached('grain', () => {
+  const s = 256;
+  const c = DB.canvas(s, s);
+  const g = c.getContext('2d');
+  const img = g.createImageData(s, s);
+  const r = DB.rng(9);
+  for (let i = 0; i < s * s; i++) {
+    const v = r() * 255;
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v;
+    img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+});
+DB.grain = (ctx, W, H, frame, alpha = .05) => {
+  const tile = DB.grainTile();
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.globalCompositeOperation = 'overlay';
+  const ox = Math.floor(DB.hash(frame, 1) * 256);
+  const oy = Math.floor(DB.hash(frame, 2) * 256);
+  ctx.translate(-ox, -oy);
+  ctx.fillStyle = ctx.createPattern(tile, 'repeat');
+  ctx.fillRect(0, 0, W + 256, H + 256);
+  ctx.restore();
+};
+
+// 在一张纸的局部坐标系里画：左上角 (0,0)，中心旋转
+DB.local = (ctx, x, y, w, h, rot, fn) => {
+  ctx.save();
+  ctx.translate(x + w / 2, y + h / 2);
+  ctx.rotate(rot * Math.PI / 180);
+  ctx.translate(-w / 2, -h / 2);
+  fn();
+  ctx.restore();
+};
+
+
+// 密档蓝图 · 档案面部件：桌面、纸张、档案袋、照片、印章、回形针、图钉、红线、胶带。
+// 每个部件都只接受内容和进度，形状、颜色、阴影由这里决定。
+
+// 桌面：深色台面 + 左上台灯光斑 + 暗角（缓存整帧）
+DB.desk = (ctx, W, H) => {
+  const bg = DB.cached('desk' + W + 'x' + H, () => {
+    const c = DB.canvas(W, H);
+    const g = c.getContext('2d');
+    g.fillStyle = DB.C.desk;
+    g.fillRect(0, 0, W, H);
+    // 木纹：极淡的长条
+    const r = DB.rng(21);
+    for (let i = 0; i < 90; i++) {
+      const y = r() * H;
+      g.strokeStyle = 'rgba(' + (r() < .5 ? '0,0,0' : '255,235,200') + ',' + (.025 + r() * .03) + ')';
+      g.lineWidth = 1 + r() * 3;
+      g.beginPath();
+      g.moveTo(0, y);
+      for (let x = 0; x <= W; x += W / 8) g.lineTo(x, y + Math.sin(x / W * 6 + i) * 6 * r());
+      g.stroke();
+    }
+    // 台灯光斑
+    const lx = W * .34;
+    const ly = H * .3;
+    const lamp = g.createRadialGradient(lx, ly, 0, lx, ly, Math.max(W, H) * .78);
+    lamp.addColorStop(0, 'rgba(255,214,150,.20)');
+    lamp.addColorStop(.45, 'rgba(255,200,130,.07)');
+    lamp.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = lamp;
+    g.fillRect(0, 0, W, H);
+    // 暗角
+    const v = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * .35, W / 2, H / 2, Math.hypot(W, H) * .6);
+    v.addColorStop(0, 'rgba(0,0,0,0)');
+    v.addColorStop(1, 'rgba(0,0,0,.55)');
+    g.fillStyle = v;
+    g.fillRect(0, 0, W, H);
+    g.globalCompositeOperation = 'multiply';
+    g.globalAlpha = .5;
+    g.fillStyle = g.createPattern(DB.paperTile(), 'repeat');
+    g.fillRect(0, 0, W, H);
+    return c;
+  });
+  ctx.drawImage(bg, 0, 0);
+};
+
+// 阴影：纸张离桌面的高度 lift（0=贴桌，1=刚落下）
+DB.shadow = (ctx, lift = 0) => {
+  ctx.shadowColor = 'rgba(0,0,0,' + (.42 + lift * .1) + ')';
+  ctx.shadowBlur = 18 + lift * 40;
+  ctx.shadowOffsetX = 5 + lift * 14;
+  ctx.shadowOffsetY = 9 + lift * 22;
+};
+DB.noShadow = ctx => {
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+};
+
+// 纸张（在局部坐标里调用）。opts: color, lift, fold, holes, seed
+DB.sheet = (ctx, w, h, o = {}) => {
+  ctx.save();
+  DB.shadow(ctx, o.lift || 0);
+  ctx.fillStyle = o.color || DB.C.paper;
+  ctx.fillRect(0, 0, w, h);
+  DB.noShadow(ctx);
+  // 纤维纹理
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.globalAlpha = .55;
+  ctx.save();
+  ctx.translate(-(o.seed || 0) * 37 % 384, -(o.seed || 0) * 53 % 384);
+  ctx.fillStyle = ctx.createPattern(DB.paperTile(), 'repeat');
+  ctx.fillRect((o.seed || 0) * 37 % 384, (o.seed || 0) * 53 % 384, w, h);
+  ctx.restore();
+  // 边缘泛黄
+  ctx.globalAlpha = 1;
+  const edge = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * .3, w / 2, h / 2, Math.hypot(w, h) * .62);
+  edge.addColorStop(0, 'rgba(255,255,255,0)');
+  edge.addColorStop(1, 'rgba(150,115,60,.22)');
+  ctx.fillStyle = edge;
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = 'source-over';
+  if (o.fold) {
+    const fy = h * o.fold;
+    const gr = ctx.createLinearGradient(0, fy - 6, 0, fy + 6);
+    gr.addColorStop(0, 'rgba(0,0,0,0)');
+    gr.addColorStop(.5, 'rgba(90,70,40,.16)');
+    gr.addColorStop(.52, 'rgba(255,255,255,.25)');
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, fy - 6, w, 12);
+  }
+  if (o.holes) {
+    ctx.fillStyle = DB.C.desk;
+    for (const k of [.22, .5, .78]) {
+      ctx.beginPath();
+      ctx.arc(w * .045, h * k, Math.min(w, h) * .012, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+};
+
+// 档案袋：牛皮纸、印刷表格、两颗纽扣和缠绕的棉线。label: 标签区 {x,y,w,h}（局部，0-1）
+DB.envelope = (ctx, w, h, o = {}) => {
+  const C = DB.C;
+  ctx.save();
+  DB.shadow(ctx, o.lift || 0);
+  ctx.fillStyle = C.kraft;
+  ctx.fillRect(0, 0, w, h);
+  DB.noShadow(ctx);
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.globalAlpha = .9;
+  ctx.fillStyle = ctx.createPattern(DB.paperTile(), 'repeat');
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalAlpha = 1;
+  // 斑驳
+  const r = DB.rng(o.seed || 3);
+  for (let i = 0; i < 26; i++) {
+    const gx = r() * w;
+    const gy = r() * h;
+    const rad = 20 + r() * 90;
+    const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, rad);
+    g.addColorStop(0, 'rgba(120,80,30,' + (.05 + r() * .08) + ')');
+    g.addColorStop(1, 'rgba(120,80,30,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(gx - rad, gy - rad, rad * 2, rad * 2);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  // 封口翻盖
+  const flapH = h * .12;
+  ctx.fillStyle = C.kraftLight;
+  ctx.globalAlpha = .55;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(w, 0);
+  ctx.lineTo(w, flapH * .7);
+  ctx.quadraticCurveTo(w / 2, flapH * 1.25, 0, flapH * .7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = 'rgba(90,60,25,.45)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, flapH * .7);
+  ctx.quadraticCurveTo(w / 2, flapH * 1.25, w, flapH * .7);
+  ctx.stroke();
+  // 印刷的表头与表格
+  const ink = 'rgba(80,45,20,.62)';
+  const u = w / 100;
+  ctx.fillStyle = ink;
+  ctx.strokeStyle = ink;
+  ctx.font = DB.font('serif', u * 7.2, 700);
+  ctx.textAlign = 'center';
+  ctx.fillText('档　案　袋', w / 2, h * .205);
+  ctx.textAlign = 'left';
+  const tx = u * 8;
+  const tw = w - u * 16;
+  const ty = h * .245;
+  const rows = [['档号', o.no || ''], ['名称', ''], ['密级', o.level || ''], ['日期', o.date || '']];
+  const rh = h * .056;
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(tx, ty, tw, rh * rows.length);
+  rows.forEach(([label], i) => {
+    if (i) {
+      ctx.beginPath();
+      ctx.moveTo(tx, ty + rh * i);
+      ctx.lineTo(tx + tw, ty + rh * i);
+      ctx.stroke();
+    }
+    ctx.font = DB.font('serif', u * 3.6, 700);
+    ctx.fillText(label, tx + u * 2.4, ty + rh * i + rh * .64);
+  });
+  ctx.beginPath();
+  ctx.moveTo(tx + u * 13, ty);
+  ctx.lineTo(tx + u * 13, ty + rh * rows.length);
+  ctx.stroke();
+  // 纽扣与棉线（右下）
+  const b1 = { x: w * .5, y: h * .835 };
+  const b2 = { x: w * .5, y: h * .93 };
+  ctx.strokeStyle = '#efe6d2';
+  ctx.lineWidth = u * .55;
+  ctx.lineCap = 'round';
+  for (let k = 0; k < 3; k++) {
+    ctx.beginPath();
+    ctx.moveTo(b1.x + (k - 1) * u * .8, b1.y);
+    ctx.bezierCurveTo(b1.x + u * 9, b1.y + u * 4, b2.x - u * 9, b2.y - u * 4, b2.x + (k - 1) * u * .6, b2.y);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(b2.x, b2.y);
+  ctx.bezierCurveTo(b2.x + u * 6, b2.y + u * 8, b2.x - u * 14, b2.y + u * 9, b2.x - u * 20, b2.y + u * 6);
+  ctx.stroke();
+  for (const b of [b1, b2]) {
+    ctx.fillStyle = 'rgba(0,0,0,.25)';
+    ctx.beginPath();
+    ctx.arc(b.x + 2, b.y + 3, u * 3.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#b89463';
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, u * 3.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(80,50,20,.5)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = '#6e4f26';
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, u * .7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  return { table: { x: tx + u * 15, y: ty, w: tw - u * 17, rh }, label: { x: tx, y: h * .52, w: tw, h: h * .23 }, u };
+};
+
+// 印章：双线方框、红色、斑驳。返回缓存画布。
+DB.stampImage = (text, size) => DB.cached('stamp' + text + size, () => {
+  const latin = !/[一-鿿]/.test(text);
+  const fs = latin ? size * .62 : size * .78;
+  const font = DB.font(latin ? 'head' : 'serif', fs, 900);
+  const probe = DB.canvas(10, 10).getContext('2d');
+  probe.font = font;
+  const track = latin ? fs * .12 : fs * .22;
+  const chars = [...text];
+  const textW = chars.reduce((s, c) => s + probe.measureText(c).width, 0) + track * (chars.length - 1);
+  const padX = size * .42;
+  const w = textW + padX * 2;
+  const h = size * 1.32;
+  const c = DB.canvas(w + 20, h + 20);
+  const g = c.getContext('2d');
+  g.translate(10, 10);
+  g.strokeStyle = g.fillStyle = DB.C.red;
+  g.lineWidth = size * .085;
+  g.strokeRect(0, 0, w, h);
+  g.lineWidth = size * .03;
+  g.strokeRect(size * .12, size * .12, w - size * .24, h - size * .24);
+  g.font = font;
+  g.textBaseline = 'middle';
+  let x = padX;
+  for (const ch of chars) {
+    g.fillText(ch, x, h / 2 + fs * (latin ? .04 : .02));
+    x += g.measureText(ch).width + track;
+  }
+  // 斑驳：打孔 + 边缘缺墨
+  g.globalCompositeOperation = 'destination-out';
+  const r = DB.rng(DB.strSeed(text) + size);
+  for (let i = 0; i < 900; i++) {
+    g.globalAlpha = .25 + r() * .75;
+    const rr = r() < .9 ? r() * size * .02 + .4 : r() * size * .07;
+    g.beginPath();
+    g.arc(r() * w, r() * h, rr, 0, Math.PI * 2);
+    g.fill();
+  }
+  const fade = g.createLinearGradient(0, 0, w, h);
+  fade.addColorStop(0, 'rgba(0,0,0,0)');
+  fade.addColorStop(.7, 'rgba(0,0,0,.05)');
+  fade.addColorStop(1, 'rgba(0,0,0,.45)');
+  g.globalAlpha = 1;
+  g.fillStyle = fade;
+  g.fillRect(0, 0, w, h);
+  return c;
+});
+// p: 0→1 盖章进度（前 0.25 秒砸下）。返回是否已落章（用来触发镜头抖动）
+DB.stamp = (ctx, cx, cy, text, size, rot, p) => {
+  if (p <= 0) return;
+  const img = DB.stampImage(text, size);
+  const s = DB.E.slam(DB.clamp(p));
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(rot * Math.PI / 180);
+  ctx.scale(s, s);
+  ctx.globalAlpha = DB.clamp(p * 3) * .9;
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.drawImage(img, -img.width / 2, -img.height / 2);
+  ctx.restore();
+};
+
+// 照片：灰度、颗粒、白边。subject: man | woman | building | harbor | street | none
+DB.photoImage = (w, h, subject, seed) => DB.cached('photo' + [w, h, subject, seed].join('/'), () => {
+  const c = DB.canvas(w, h);
+  const g = c.getContext('2d');
+  const r = DB.rng(seed);
+  const b = Math.round(Math.min(w, h) * .055);
+  g.fillStyle = '#eee8da';
+  g.fillRect(0, 0, w, h);
+  const iw = w - b * 2;
+  const ih = h - b * 2;
+  g.save();
+  g.translate(b, b);
+  g.beginPath();
+  g.rect(0, 0, iw, ih);
+  g.clip();
+  const sky = g.createLinearGradient(0, 0, 0, ih);
+  sky.addColorStop(0, '#bdb6a7');
+  sky.addColorStop(1, '#6f6a60');
+  g.fillStyle = sky;
+  g.fillRect(0, 0, iw, ih);
+  const dark = '#24221f';
+  const mid = '#4a4640';
+  const U = Math.min(iw, ih) / 100;
+  if (subject === 'man' || subject === 'woman') {
+    // 背景：模糊的墙与窗
+    g.filter = 'blur(' + U * 2.2 + 'px)';
+    g.fillStyle = '#8f897d';
+    g.fillRect(iw * .62, 0, iw * .3, ih * .55);
+    g.fillStyle = '#5b574f';
+    g.fillRect(0, ih * .7, iw, ih * .3);
+    g.filter = 'none';
+    const cx = iw * .46;
+    g.fillStyle = dark;
+    // 肩
+    g.beginPath();
+    g.moveTo(cx - U * 46, ih);
+    g.bezierCurveTo(cx - U * 44, ih * .74, cx - U * 26, ih * .66, cx - U * 8, ih * .64);
+    g.lineTo(cx + U * 12, ih * .64);
+    g.bezierCurveTo(cx + U * 30, ih * .66, cx + U * 44, ih * .74, cx + U * 48, ih);
+    g.fill();
+    // 颈
+    g.fillStyle = '#3a3733';
+    g.fillRect(cx - U * 7, ih * .5, U * 14, ih * .18);
+    // 头
+    const hx = cx + U;
+    const hy = ih * .4;
+    const face = g.createLinearGradient(hx - U * 14, 0, hx + U * 14, 0);
+    face.addColorStop(0, '#77716a');
+    face.addColorStop(.55, '#4d4943');
+    face.addColorStop(1, '#2a2825');
+    g.fillStyle = face;
+    g.beginPath();
+    g.ellipse(hx, hy, U * 13.5, U * 17, 0, 0, Math.PI * 2);
+    g.fill();
+    if (subject === 'man') {
+      // 礼帽
+      g.fillStyle = '#1c1b19';
+      g.beginPath();
+      g.ellipse(hx, hy - U * 11, U * 25, U * 5.2, -.05, 0, Math.PI * 2);
+      g.fill();
+      g.beginPath();
+      g.moveTo(hx - U * 15, hy - U * 12);
+      g.bezierCurveTo(hx - U * 15, hy - U * 33, hx + U * 15, hy - U * 33, hx + U * 15, hy - U * 12);
+      g.fill();
+      g.fillStyle = '#3d3a35';
+      g.fillRect(hx - U * 15, hy - U * 16, U * 30, U * 3.4);
+      // 风衣领
+      g.fillStyle = '#34312d';
+      g.beginPath();
+      g.moveTo(cx - U * 10, ih * .64);
+      g.lineTo(cx - U * 2, ih * .86);
+      g.lineTo(cx - U * 18, ih * .78);
+      g.fill();
+      g.beginPath();
+      g.moveTo(cx + U * 14, ih * .64);
+      g.lineTo(cx + U * 4, ih * .86);
+      g.lineTo(cx + U * 22, ih * .78);
+      g.fill();
+    } else {
+      // 短发
+      g.fillStyle = '#1d1c1a';
+      g.beginPath();
+      g.moveTo(hx - U * 16, hy + U * 8);
+      g.bezierCurveTo(hx - U * 20, hy - U * 26, hx + U * 20, hy - U * 26, hx + U * 16, hy + U * 8);
+      g.bezierCurveTo(hx + U * 12, hy - U * 6, hx - U * 4, hy - U * 12, hx - U * 12, hy - U * 2);
+      g.lineTo(hx - U * 13, hy + U * 10);
+      g.fill();
+      g.fillStyle = '#d8d2c4';
+      g.beginPath();
+      g.arc(hx + U * 12.5, hy + U * 8, U * 1.4, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#5f5a52';
+      g.beginPath();
+      g.moveTo(cx - U * 9, ih * .64);
+      g.lineTo(cx + U, ih * .76);
+      g.lineTo(cx + U * 12, ih * .64);
+      g.fill();
+    }
+  } else if (subject === 'building') {
+    g.fillStyle = '#9a9488';
+    g.fillRect(0, 0, iw, ih);
+    g.fillStyle = '#4c4842';
+    g.fillRect(iw * .08, ih * .1, iw * .84, ih * .95);
+    g.fillStyle = '#3a3733';
+    g.fillRect(iw * .05, ih * .08, iw * .9, ih * .05);
+    for (let row = 0; row < 4; row++) {
+      for (let col = 0; col < 4; col++) {
+        const lit = row === 1 && col === 2;
+        g.fillStyle = lit ? '#e4dccb' : '#26241f';
+        g.fillRect(iw * (.16 + col * .19), ih * (.2 + row * .19), iw * .1, ih * .12);
+        if (lit) {
+          g.fillStyle = '#3a3733';
+          g.fillRect(iw * (.16 + col * .19) + iw * .045, ih * (.2 + row * .19) + ih * .03, iw * .025, ih * .09);
+        }
+      }
+    }
+    g.fillStyle = '#1f1d1a';
+    g.fillRect(iw * .44, ih * .82, iw * .12, ih * .2);
+  } else if (subject === 'harbor') {
+    g.fillStyle = '#a9a396';
+    g.fillRect(0, 0, iw, ih * .6);
+    g.fillStyle = '#5c584f';
+    g.fillRect(0, ih * .6, iw, ih * .4);
+    g.strokeStyle = 'rgba(220,214,200,.35)';
+    g.lineWidth = U * .6;
+    for (let i = 0; i < 9; i++) {
+      const y = ih * (.64 + i * .04);
+      g.beginPath();
+      g.moveTo(r() * iw * .3, y);
+      g.lineTo(iw * (.5 + r() * .5), y);
+      g.stroke();
+    }
+    g.fillStyle = mid;
+    g.filter = 'blur(' + U * .8 + 'px)';
+    g.beginPath();
+    g.moveTo(iw * .18, ih * .6);
+    g.lineTo(iw * .86, ih * .6);
+    g.lineTo(iw * .8, ih * .52);
+    g.lineTo(iw * .58, ih * .52);
+    g.lineTo(iw * .56, ih * .42);
+    g.lineTo(iw * .44, ih * .42);
+    g.lineTo(iw * .43, ih * .52);
+    g.lineTo(iw * .22, ih * .52);
+    g.fill();
+    g.fillRect(iw * .48, ih * .3, iw * .03, ih * .12);
+    g.filter = 'none';
+    g.strokeStyle = dark;
+    g.lineWidth = U * 1.2;
+    g.beginPath();
+    g.moveTo(iw * .9, ih * .62);
+    g.lineTo(iw * .9, ih * .12);
+    g.lineTo(iw * .55, ih * .18);
+    g.moveTo(iw * .9, ih * .12);
+    g.lineTo(iw * 1.02, ih * .16);
+    g.stroke();
+    g.lineWidth = U * .5;
+    for (let i = 0; i < 7; i++) {
+      g.beginPath();
+      g.moveTo(iw * .9, ih * (.15 + i * .065));
+      g.lineTo(iw * .86, ih * (.18 + i * .065));
+      g.stroke();
+    }
+    g.beginPath();
+    g.moveTo(iw * .62, ih * .17);
+    g.lineTo(iw * .62, ih * .36);
+    g.stroke();
+  } else if (subject === 'street') {
+    g.fillStyle = '#7f7a70';
+    g.fillRect(0, 0, iw, ih);
+    g.fillStyle = '#3c3934';
+    g.fillRect(0, ih * .66, iw, ih * .34);
+    const glow = g.createRadialGradient(iw * .3, ih * .2, 0, iw * .3, ih * .2, iw * .4);
+    glow.addColorStop(0, 'rgba(240,234,220,.9)');
+    glow.addColorStop(1, 'rgba(240,234,220,0)');
+    g.fillStyle = glow;
+    g.fillRect(0, 0, iw, ih);
+    g.fillStyle = dark;
+    g.fillRect(iw * .29, ih * .22, U * 2.2, ih * .5);
+    g.fillRect(iw * .26, ih * .17, U * 8, U * 4);
+    // 远处撑伞人
+    g.fillStyle = '#1d1c1a';
+    const px = iw * .66;
+    g.beginPath();
+    g.ellipse(px, ih * .44, U * 11, U * 5, 0, Math.PI, 0);
+    g.fill();
+    g.fillRect(px - U * 3.2, ih * .44, U * 6.4, ih * .24);
+    g.fillRect(px - U * .4, ih * .38, U * .8, ih * .08);
+    g.strokeStyle = 'rgba(200,195,185,.25)';
+    g.lineWidth = U * .4;
+    for (let i = 0; i < 30; i++) {
+      const x = r() * iw;
+      const y = r() * ih;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x - U, y + U * 5);
+      g.stroke();
+    }
+  } else {
+    g.fillStyle = '#9c968a';
+    g.fillRect(0, 0, iw, ih);
+    g.strokeStyle = 'rgba(40,38,34,.25)';
+    g.lineWidth = U * .6;
+    for (let i = -10; i < 20; i++) {
+      g.beginPath();
+      g.moveTo(i * U * 9, 0);
+      g.lineTo(i * U * 9 + ih, ih);
+      g.stroke();
+    }
+  }
+  // 颗粒、暗角、对比
+  const img = g.getImageData(0, 0, iw, ih);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const n = (r() - .5) * 34;
+    const v = Math.max(0, Math.min(255, (img.data[i] * .3 + img.data[i + 1] * .59 + img.data[i + 2] * .11 - 128) * 1.12 + 128 + n));
+    img.data[i] = v + 6;
+    img.data[i + 1] = v + 3;
+    img.data[i + 2] = v - 4;
+  }
+  g.putImageData(img, 0, 0);
+  const v = g.createRadialGradient(iw / 2, ih / 2, Math.min(iw, ih) * .3, iw / 2, ih / 2, Math.hypot(iw, ih) * .58);
+  v.addColorStop(0, 'rgba(0,0,0,0)');
+  v.addColorStop(1, 'rgba(0,0,0,.42)');
+  g.fillStyle = v;
+  g.fillRect(0, 0, iw, ih);
+  g.restore();
+  return c;
+});
+DB.photo = (ctx, w, h, subject, seed, lift = 0) => {
+  ctx.save();
+  DB.shadow(ctx, lift);
+  ctx.fillStyle = '#eee8da';
+  ctx.fillRect(0, 0, w, h);
+  DB.noShadow(ctx);
+  ctx.drawImage(DB.photoImage(Math.round(w), Math.round(h), subject, seed), 0, 0, w, h);
+  ctx.restore();
+};
+
+// 回形针（竖直，x,y 为顶端中心）
+DB.paperclip = (ctx, x, y, len, rot = 0) => {
+  const wd = len * .26;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot * Math.PI / 180);
+  ctx.lineCap = 'round';
+  const path = () => {
+    ctx.beginPath();
+    ctx.moveTo(-wd * .25, len * .62);
+    ctx.lineTo(-wd * .25, wd * .25);
+    ctx.arc(0, wd * .25, wd * .25, Math.PI, 0);
+    ctx.lineTo(wd * .25, len * .78);
+    ctx.arc(-wd * .05, len * .78, wd * .3, 0, Math.PI);
+    ctx.lineTo(-wd * .35, wd * .4);
+    ctx.arc(0, wd * .4, wd * .35, Math.PI, 0);
+    ctx.lineTo(wd * .35, len * .55);
+  };
+  ctx.shadowColor = 'rgba(0,0,0,.45)';
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetX = 2;
+  ctx.shadowOffsetY = 3;
+  ctx.strokeStyle = '#7d8388';
+  ctx.lineWidth = len * .045;
+  path();
+  ctx.stroke();
+  DB.noShadow(ctx);
+  ctx.strokeStyle = 'rgba(235,240,245,.7)';
+  ctx.lineWidth = len * .014;
+  ctx.translate(-len * .008, -len * .008);
+  path();
+  ctx.stroke();
+  ctx.restore();
+};
+
+// 图钉
+DB.pin = (ctx, x, y, r, p = 1) => {
+  if (p <= 0) return;
+  const s = DB.E.back(DB.clamp(p));
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  ctx.fillStyle = 'rgba(0,0,0,.4)';
+  ctx.beginPath();
+  ctx.arc(r * .35, r * .5, r, 0, Math.PI * 2);
+  ctx.fill();
+  const g = ctx.createRadialGradient(-r * .35, -r * .35, r * .1, 0, 0, r);
+  g.addColorStop(0, '#e2665a');
+  g.addColorStop(1, DB.C.redDeep);
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+};
+
+// 红线：经过若干点，带下垂；p 为画出进度（按段平均）
+DB.thread = (ctx, pts, p, width) => {
+  if (p <= 0 || pts.length < 2) return;
+  const segs = pts.length - 1;
+  const draw = (dx, dy, color, lw) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x + dx, pts[0].y + dy);
+    for (let i = 0; i < segs; i++) {
+      const k = DB.clamp(p * segs - i);
+      if (k <= 0) break;
+      const a = pts[i];
+      const b = pts[i + 1];
+      const sag = Math.hypot(b.x - a.x, b.y - a.y) * .06;
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2 + sag;
+      const n = 20;
+      for (let j = 1; j <= n * k; j++) {
+        const tt = j / n;
+        const x = (1 - tt) ** 2 * a.x + 2 * (1 - tt) * tt * mx + tt * tt * b.x;
+        const y = (1 - tt) ** 2 * a.y + 2 * (1 - tt) * tt * my + tt * tt * b.y;
+        ctx.lineTo(x + dx, y + dy);
+      }
+    }
+    ctx.stroke();
+  };
+  ctx.save();
+  draw(3, 5, 'rgba(0,0,0,.35)', width);
+  draw(0, 0, DB.C.red, width);
+  ctx.restore();
+};
+
+// 半透明胶带
+DB.tape = (ctx, cx, cy, w, h, rot) => {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(rot * Math.PI / 180);
+  ctx.fillStyle = 'rgba(232,226,200,.62)';
+  ctx.beginPath();
+  ctx.moveTo(-w / 2, -h / 2);
+  for (let i = 0; i <= 6; i++) ctx.lineTo(-w / 2 + w * i / 6, -h / 2 + (i % 2 ? 2 : -1));
+  ctx.lineTo(w / 2, h / 2);
+  for (let i = 6; i >= 0; i--) ctx.lineTo(-w / 2 + w * i / 6, h / 2 + (i % 2 ? -2 : 1));
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+};
+
+// 纸张入场：从画外滑入并落定。返回 {dx, dy, rot, lift, alpha}
+DB.enter = (t, at, dur = .7, from = 'bottom', dist = 900, rot0 = 6) => {
+  const p = DB.seg(t, at, at + dur);
+  const e = DB.E.out(p);
+  const dirs = { bottom: [0, 1], right: [1, 0], left: [-1, 0], top: [0, -1] };
+  const [ux, uy] = dirs[from];
+  return {
+    dx: ux * dist * (1 - e), dy: uy * dist * (1 - e),
+    rot: rot0 * (1 - e), lift: 1 - DB.E.out(DB.seg(t, at + dur * .6, at + dur + .15)), alpha: p > 0 ? 1 : 0, p,
+  };
+};
+
+
+// 密档蓝图 · 蓝图面部件：图纸底、图框、标题栏、可"画出来"的线、尺寸线、引线标注。
+// 中文用长仿宋（工程制图标准字体），西文数字用等宽。
+
+DB.LW = { main: 2.6, thin: 1.4, faint: 1 };
+
+// 图纸底：普鲁士蓝 + 网格 + 双线图框 + 分区编号（缓存整帧）
+DB.bpBg = (ctx, W, H) => {
+  const bg = DB.cached('bp' + W + 'x' + H, () => {
+    const c = DB.canvas(W, H);
+    const g = c.getContext('2d');
+    const base = g.createRadialGradient(W * .45, H * .4, 0, W * .5, H * .5, Math.hypot(W, H) * .6);
+    base.addColorStop(0, '#1d4677');
+    base.addColorStop(1, DB.C.bpDeep);
+    g.fillStyle = base;
+    g.fillRect(0, 0, W, H);
+    const m = Math.min(W, H);
+    const step = m / 40;
+    g.lineWidth = 1;
+    for (let i = 0, x = 0; x <= W; i++, x += step) {
+      g.strokeStyle = i % 5 ? DB.C.bpGhost : DB.C.bpFaint;
+      g.beginPath();
+      g.moveTo(Math.round(x) + .5, 0);
+      g.lineTo(Math.round(x) + .5, H);
+      g.stroke();
+    }
+    for (let i = 0, y = 0; y <= H; i++, y += step) {
+      g.strokeStyle = i % 5 ? DB.C.bpGhost : DB.C.bpFaint;
+      g.beginPath();
+      g.moveTo(0, Math.round(y) + .5);
+      g.lineTo(W, Math.round(y) + .5);
+      g.stroke();
+    }
+    // 粉笔质感
+    g.globalCompositeOperation = 'screen';
+    g.globalAlpha = .07;
+    g.fillStyle = g.createPattern(DB.paperTile(), 'repeat');
+    g.fillRect(0, 0, W, H);
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    // 图框
+    const inset = m * .028;
+    g.strokeStyle = DB.C.bpDim;
+    g.lineWidth = 1.2;
+    g.strokeRect(inset, inset, W - inset * 2, H - inset * 2);
+    g.lineWidth = 2.4;
+    g.strokeStyle = 'rgba(232,239,248,.7)';
+    const i2 = inset + m * .012;
+    g.strokeRect(i2, i2, W - i2 * 2, H - i2 * 2);
+    // 分区编号
+    g.fillStyle = DB.C.bpDim;
+    g.font = DB.font('tech', m * .014, 400);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const cols = W > H ? 8 : 5;
+    const rows = W > H ? 5 : 8;
+    for (let i = 0; i < cols; i++) {
+      const x = i2 + (W - i2 * 2) * (i + .5) / cols;
+      g.fillText(String(i + 1), x, (inset + i2) / 2);
+      g.fillText(String(i + 1), x, H - (inset + i2) / 2);
+      if (i) {
+        const bx = i2 + (W - i2 * 2) * i / cols;
+        g.beginPath();
+        g.moveTo(bx, inset);
+        g.lineTo(bx, i2);
+        g.moveTo(bx, H - inset);
+        g.lineTo(bx, H - i2);
+        g.lineWidth = 1;
+        g.stroke();
+      }
+    }
+    for (let i = 0; i < rows; i++) {
+      const y = i2 + (H - i2 * 2) * (i + .5) / rows;
+      const ch = String.fromCharCode(65 + i);
+      g.fillText(ch, (inset + i2) / 2, y);
+      g.fillText(ch, W - (inset + i2) / 2, y);
+    }
+    const v = g.createRadialGradient(W / 2, H / 2, m * .4, W / 2, H / 2, Math.hypot(W, H) * .62);
+    v.addColorStop(0, 'rgba(0,0,0,0)');
+    v.addColorStop(1, 'rgba(0,10,30,.45)');
+    g.fillStyle = v;
+    g.fillRect(0, 0, W, H);
+    return c;
+  });
+  ctx.drawImage(bg, 0, 0);
+};
+
+// 按长度画出折线的前 p 部分
+DB.poly = (ctx, pts, p = 1, closed = false) => {
+  if (p <= 0 || pts.length < 2) return null;
+  const list = closed ? [...pts, pts[0]] : pts;
+  let total = 0;
+  const lens = [];
+  for (let i = 1; i < list.length; i++) {
+    const l = Math.hypot(list[i].x - list[i - 1].x, list[i].y - list[i - 1].y);
+    lens.push(l);
+    total += l;
+  }
+  let left = total * DB.clamp(p);
+  ctx.beginPath();
+  ctx.moveTo(list[0].x, list[0].y);
+  let tip = list[0];
+  for (let i = 1; i < list.length; i++) {
+    const l = lens[i - 1];
+    if (left >= l) {
+      ctx.lineTo(list[i].x, list[i].y);
+      tip = list[i];
+      left -= l;
+    } else {
+      const k = l ? left / l : 0;
+      tip = { x: DB.lerp(list[i - 1].x, list[i].x, k), y: DB.lerp(list[i - 1].y, list[i].y, k) };
+      ctx.lineTo(tip.x, tip.y);
+      break;
+    }
+  }
+  ctx.stroke();
+  return tip;
+};
+DB.polyLen = pts => pts.slice(1).reduce((s, q, i) => s + Math.hypot(q.x - pts[i].x, q.y - pts[i].y), 0);
+DB.arcP = (ctx, cx, cy, r, a0, a1, p = 1) => {
+  if (p <= 0) return;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, a0, a0 + (a1 - a0) * DB.clamp(p), a1 < a0);
+  ctx.stroke();
+};
+DB.rectPts = (x, y, w, h) => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }, { x, y }];
+
+// 线型
+DB.ink = (ctx, kind = 'main', color) => {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash(kind === 'center' ? [18, 5, 3, 5] : kind === 'hidden' ? [7, 6] : []);
+  ctx.lineWidth = kind === 'main' ? DB.LW.main : kind === 'bold' ? 3.6 : DB.LW.thin;
+  ctx.strokeStyle = color || (kind === 'main' || kind === 'bold' ? DB.C.bpLine : DB.C.bpDim);
+  ctx.fillStyle = ctx.strokeStyle;
+};
+
+// 箭头
+DB.arrowHead = (ctx, x, y, ang, size) => {
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x - Math.cos(ang - .32) * size, y - Math.sin(ang - .32) * size);
+  ctx.lineTo(x - Math.cos(ang + .32) * size, y - Math.sin(ang + .32) * size);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+};
+
+// 尺寸线：两端界线 + 箭头 + 居中数值
+DB.dim = (ctx, x1, y1, x2, y2, off, label, p, size) => {
+  if (p <= 0) return;
+  const ang = Math.atan2(y2 - y1, x2 - x1);
+  const nx = -Math.sin(ang) * off;
+  const ny = Math.cos(ang) * off;
+  ctx.save();
+  DB.ink(ctx, 'thin');
+  ctx.globalAlpha = DB.clamp(p * 2);
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x1 + nx * 1.15, y1 + ny * 1.15);
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 + nx * 1.15, y2 + ny * 1.15);
+  ctx.stroke();
+  const a = { x: x1 + nx, y: y1 + ny };
+  const b = { x: x2 + nx, y: y2 + ny };
+  const e = DB.E.inOut(p);
+  const mx = (a.x + b.x) / 2;
+  const my = (a.y + b.y) / 2;
+  DB.poly(ctx, [{ x: mx, y: my }, a], e);
+  DB.poly(ctx, [{ x: mx, y: my }, b], e);
+  if (e > .98) {
+    DB.arrowHead(ctx, a.x, a.y, ang + Math.PI, size * .9);
+    DB.arrowHead(ctx, b.x, b.y, ang, size * .9);
+  }
+  if (label) {
+    ctx.globalAlpha = DB.seg(p, .6, 1);
+    ctx.font = DB.font('tech', size * 1.5, 400);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.translate(mx, my);
+    let rot = ang;
+    if (rot > Math.PI / 2 || rot < -Math.PI / 2) rot += Math.PI;
+    ctx.rotate(rot);
+    ctx.fillStyle = DB.C.bpLine;
+    ctx.fillText(label, 0, -size * .4);
+  }
+  ctx.restore();
+};
+
+// 引线标注：圆点 → 折线 → 文字（编号圈 + 文字）。side: 文字在折点的哪一侧
+DB.callout = (ctx, ax, ay, ex, ey, n, text, p, size, red) => {
+  if (p <= 0) return;
+  const color = red ? DB.C.bpRed : DB.C.bpLine;
+  ctx.save();
+  DB.ink(ctx, 'thin', color);
+  ctx.lineWidth = 1.8;
+  const side = ex >= ax ? 1 : -1;
+  const pts = [{ x: ax, y: ay }, { x: ex, y: ey }, { x: ex + side * size * 2.2, y: ey }];
+  ctx.beginPath();
+  ctx.arc(ax, ay, size * .32 * DB.E.back(DB.seg(p, 0, .3)), 0, Math.PI * 2);
+  ctx.fill();
+  const tip = DB.poly(ctx, pts, DB.E.inOut(DB.seg(p, .1, .6)));
+  if (p > .55 && tip) {
+    const q = DB.E.out(DB.seg(p, .55, 1));
+    ctx.globalAlpha = q;
+    const cx = pts[2].x + side * size * 1.05;
+    ctx.beginPath();
+    ctx.arc(cx, ey, size * .95, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.font = DB.font('tech', size * 1.1, 700);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(n), cx, ey + size * .05);
+    ctx.font = DB.font('tech', size * 1.45, 400);
+    ctx.textAlign = side > 0 ? 'left' : 'right';
+    ctx.fillText(text, cx + side * size * 1.6, ey + size * .05);
+  }
+  ctx.restore();
+};
+
+// 图纸标题：左上角 "图 03 ─ 标题"，粗下划线
+DB.bpHeading = (ctx, F, num, title, t) => {
+  const { u, safe } = F;
+  const x = safe.x;
+  const y = safe.y + u * 4.2;
+  const p = DB.E.out(DB.seg(t, .25, .85));
+  ctx.save();
+  ctx.globalAlpha = p;
+  ctx.fillStyle = DB.C.bpDim;
+  ctx.font = DB.font('tech', u * 2.1, 400);
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('FIG. ' + String(num).padStart(2, '0'), x, y - u * 4.4);
+  ctx.fillStyle = DB.C.bpLine;
+  ctx.font = DB.font('tech', u * 4.6, 700);
+  ctx.fillText(title, x, y + u * 1.2);
+  const w = ctx.measureText(title).width;
+  ctx.restore();
+  ctx.save();
+  DB.ink(ctx, 'bold');
+  DB.poly(ctx, [{ x, y: y + u * 3.2 }, { x: x + Math.max(w, u * 20) + u * 3, y: y + u * 3.2 }], DB.E.inOut(DB.seg(t, .35, 1.05)));
+  DB.ink(ctx, 'thin');
+  DB.poly(ctx, [{ x, y: y + u * 4.2 }, { x: x + Math.max(w, u * 20) + u * 3, y: y + u * 4.2 }], DB.E.inOut(DB.seg(t, .45, 1.15)));
+  ctx.restore();
+  return y + u * 6;
+};
+
+// 标题栏：右上角（横竖屏一致，避开字幕区）
+DB.titleBlock = (ctx, F, info, t) => {
+  const { u, W, H, P } = F;
+  const m = Math.min(W, H);
+  const i2 = m * .04;
+  const w = u * (P ? 38 : 44);
+  const rh = u * 3.6;
+  const rows = [
+    [['图名', info.title, 2]],
+    [['图号', info.no], ['密级', info.level]],
+    [['日期', info.date], ['比例', '1 : 1']],
+  ];
+  const h = rh * rows.length;
+  const x = W - i2 - w;
+  const y = i2 + u * 2.2;
+  const p = DB.seg(t, .2, 1.1);
+  if (p <= 0) return;
+  ctx.save();
+  ctx.fillStyle = 'rgba(15,42,77,.85)';
+  ctx.globalAlpha = DB.clamp(p * 3);
+  ctx.fillRect(x, y, w, h);
+  ctx.globalAlpha = 1;
+  DB.ink(ctx, 'thin', DB.C.bpLine);
+  DB.poly(ctx, DB.rectPts(x, y, w, h), DB.E.inOut(p));
+  ctx.globalAlpha = DB.seg(p, .5, 1);
+  rows.forEach((row, ri) => {
+    const ry = y + rh * ri;
+    if (ri) {
+      ctx.beginPath();
+      ctx.moveTo(x, ry);
+      ctx.lineTo(x + w, ry);
+      ctx.stroke();
+    }
+    const cw = w / row.length;
+    row.forEach(([k, v], ci) => {
+      const cx = x + cw * ci;
+      if (ci) {
+        ctx.beginPath();
+        ctx.moveTo(cx, ry);
+        ctx.lineTo(cx, ry + rh);
+        ctx.stroke();
+      }
+      ctx.font = DB.font('tech', u * 1.35, 400);
+      ctx.fillStyle = DB.C.bpDim;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(k, cx + u * .9, ry + rh / 2);
+      ctx.font = DB.font('tech', u * 1.6, 700);
+      ctx.fillStyle = DB.C.bpLine;
+      let text = String(v || '—');
+      const max = cw - u * 6.2;
+      while (ctx.measureText(text).width > max && text.length > 1) text = text.slice(0, -2) + '…';
+      ctx.fillText(text, cx + u * 5.2, ry + rh / 2);
+    });
+  });
+  ctx.restore();
+};
+
+// 蓝图上的红笔批注（楷体，红笔），带一个小箭头指向 (ax,ay)
+DB.bpNote = (ctx, F, L, x, y, t, from, align = 'left') => {
+  DB.hand(ctx, L, { x, y, t, from, color: DB.C.bpRed, align });
+};
+
+// 技术方框：四角有短刻线
+DB.techBox = (ctx, x, y, w, h, p, color) => {
+  ctx.save();
+  DB.ink(ctx, 'main', color);
+  DB.poly(ctx, DB.rectPts(x, y, w, h), DB.E.inOut(p));
+  if (p > .9) {
+    const k = Math.min(w, h) * .12;
+    ctx.lineWidth = 1.2;
+    ctx.globalAlpha = .6;
+    for (const [cx, cy, sx, sy] of [[x, y, -1, -1], [x + w, y, 1, -1], [x + w, y + h, 1, 1], [x, y + h, -1, 1]]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + sx * k * .3, cy);
+      ctx.lineTo(cx + sx * k, cy);
+      ctx.moveTo(cx, cy + sy * k * .3);
+      ctx.lineTo(cx, cy + sy * k);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+};
+
+
+// 密档蓝图 · 剧本规则：字段、字数上限、枚举。build.mjs 用它校验 story.json，报中文错误。
+// 字数上限就是版式的承载量。超了不是"挤一挤"，而是拆成两个镜头。
+const SCHEMA = {
+  story: { title: 16, shotsMin: 2, shotsMax: 14, say: 40, caseNo: 14, caseLevel: 4, caseDate: 12 },
+  types: {
+    cover: { req: ['title'], str: { title: 10, subtitle: 20, stamp: 6 } },
+    close: { req: [], str: { line: 20, stamp: 6 } },
+    profile: {
+      req: ['name'], str: { name: 8, code: 12, note: 36, mark: 10, stamp: 6 },
+      enums: { photo: ['man', 'woman', 'building', 'harbor', 'street', 'none'] },
+      fields: { max: 5, key: 4, value: 16 },
+    },
+    document: { req: ['heading', 'lines'], str: { heading: 16, mark: 12, stamp: 6 }, lines: { max: 5, each: 50, total: { '16:9': 130, '9:16': 110 } } },
+    telegram: { req: ['code', 'plain'], str: { plain: 16, from: 10, to: 10, stamp: 6 }, groups: { min: 3, max: { '16:9': 16, '9:16': 12 } } },
+    evidence: {
+      req: ['items'], str: { conclusion: 14 },
+      items: { min: 2, max: 4, kinds: ['photo', 'note', 'ticket', 'clip'], title: 8, text: 22 },
+    },
+    cipher: { req: ['title', 'text', 'shift'], str: { title: 10, note: 16 }, enums: { mode: ['encode', 'decode'] }, letters: { '16:9': 20, '9:16': 12 } },
+    diagram: {
+      req: ['title', 'layout', 'nodes', 'edges'], str: { title: 10, note: 16 },
+      enums: { layout: ['chain', 'hub', 'tree'] },
+      nodes: { min: 2, max: 7, chain: { '16:9': 5, '9:16': 6 }, label: 6, sub: 10 }, edges: { max: 8, label: 6 },
+    },
+    map: { req: ['title', 'stops'], str: { title: 10, note: 16 }, stops: { min: 2, max: 5, label: 6, note: 10 } },
+    device: { req: ['title', 'kind'], str: { title: 10, note: 16 }, enums: { kind: ['rotor', 'radio'] }, labels: { max: 4, each: 8 } },
+  },
+  common: ['type', 'say', 'extra'],
+  world: { cover: 'dossier', close: 'dossier', profile: 'dossier', document: 'dossier', telegram: 'dossier', evidence: 'dossier', cipher: 'blueprint', diagram: 'blueprint', map: 'blueprint', device: 'blueprint' },
+};
+
+// 字数：中文 1，西文/数字 0.5（向上取整），标记 [[ ]] ** 不计
+const visLen = str => {
+  let n = 0;
+  for (const c of String(str).replace(/\[\[|\]\]|\*\*/g, '')) n += /[⺀-鿿豈-﫿＀-￯　-〿]/.test(c) ? 1 : .5;
+  return Math.ceil(n);
+};
+
+// 返回 { errors: [], warnings: [] }
+const validateStory = story => {
+  const errors = [];
+  const warnings = [];
+  const E = (where, msg) => errors.push(where + '：' + msg);
+  const W = (where, msg) => warnings.push(where + '：' + msg);
+  const S = SCHEMA.story;
+  if (!story || typeof story !== 'object') return { errors: ['story.json 必须是一个对象'], warnings };
+  const known = ['title', 'format', 'case', 'shots'];
+  Object.keys(story).forEach(k => known.includes(k) || E('顶层', '未知字段 "' + k + '"，可用字段：' + known.join(' / ')));
+  if (!story.title) E('顶层', '缺少 title（片名）');
+  else if (visLen(story.title) > S.title) E('title', '片名 ' + visLen(story.title) + ' 字，上限 ' + S.title);
+  const fmt = story.format || '16:9';
+  if (!['16:9', '9:16'].includes(fmt)) E('format', '只能是 "16:9" 或 "9:16"');
+  const cs = story.case || {};
+  Object.keys(cs).forEach(k => ['no', 'level', 'date'].includes(k) || E('case', '未知字段 "' + k + '"，可用：no / level / date'));
+  if (cs.no && visLen(cs.no) > S.caseNo) E('case.no', '上限 ' + S.caseNo + ' 字');
+  if (cs.level && visLen(cs.level) > S.caseLevel) E('case.level', '上限 ' + S.caseLevel + ' 字');
+  if (cs.date && visLen(cs.date) > S.caseDate) E('case.date', '上限 ' + S.caseDate + ' 字');
+  const shots = story.shots;
+  if (!Array.isArray(shots)) return (E('shots', '必须是数组'), { errors, warnings });
+  if (shots.length < S.shotsMin || shots.length > S.shotsMax) E('shots', '镜头数 ' + shots.length + '，应在 ' + S.shotsMin + '–' + S.shotsMax + ' 之间');
+  shots.forEach((s, i) => {
+    const at = '第 ' + (i + 1) + ' 镜（' + (s && s.type) + '）';
+    const T = SCHEMA.types[s && s.type];
+    if (!T) return E(at, 'type 必须是 ' + Object.keys(SCHEMA.types).join(' / '));
+    const allowed = new Set([...SCHEMA.common, ...T.req, ...Object.keys(T.str || {}), ...Object.keys(T.enums || {}),
+      ...({ profile: ['fields', 'photo'], document: ['lines'], telegram: ['code'], evidence: ['items', 'circle'], cipher: ['text', 'shift', 'mode'], diagram: ['nodes', 'edges', 'focus', 'layout'], map: ['stops', 'seed'], device: ['labels', 'kind'] }[s.type] || [])]);
+    Object.keys(s).forEach(k => allowed.has(k) || E(at, '未知字段 "' + k + '"。可用字段：' + [...allowed].join(' / ')));
+    T.req.forEach(k => (s[k] === undefined || s[k] === '') && E(at, '缺少必填字段 ' + k));
+    Object.entries(T.str || {}).forEach(([k, max]) => {
+      if (s[k] === undefined) return;
+      if (typeof s[k] !== 'string') return E(at, k + ' 必须是字符串');
+      if (visLen(s[k]) > max) E(at, k + ' "' + s[k] + '" ' + visLen(s[k]) + ' 字，上限 ' + max + '。删减，或拆成两个镜头');
+    });
+    Object.entries(T.enums || {}).forEach(([k, list]) => s[k] !== undefined && !list.includes(s[k]) && E(at, k + ' 只能是 ' + list.join(' / ')));
+    if (s.say !== undefined) {
+      if (typeof s.say !== 'string') E(at, 'say 必须是字符串');
+      else if (visLen(s.say) > S.say) E(at, 'say 字幕 ' + visLen(s.say) + ' 字，上限 ' + S.say + '。字幕是旁白一句话，不是段落');
+    }
+    const marks = JSON.stringify(s);
+    const reds = (marks.match(/\*\*/g) || []).length / 2;
+    const bars = (marks.match(/\[\[/g) || []).length;
+    if (reds > 2) W(at, '用了 ' + reds + ' 处 ** 红笔强调。一个镜头只强调最关键的 1 处，最多 2 处');
+    if (bars > 2) W(at, '用了 ' + bars + ' 处 [[ ]] 涂黑。涂黑是悬念，1–2 处最有力');
+    if (s.extra !== undefined && !(typeof s.extra === 'number' && s.extra >= 0 && s.extra <= 4)) E(at, 'extra（额外停留秒数）应为 0–4');
+    if (s.type === 'profile' && s.fields) {
+      const f = T.fields;
+      if (!Array.isArray(s.fields) || s.fields.length > f.max) E(at, 'fields 是 [["标签","内容"], …]，最多 ' + f.max + ' 行');
+      else s.fields.forEach((row, j) => {
+        if (!Array.isArray(row) || row.length !== 2) return E(at, 'fields[' + j + '] 应为 ["标签","内容"]');
+        if (visLen(row[0]) > f.key) E(at, 'fields[' + j + '] 标签 "' + row[0] + '" 上限 ' + f.key + ' 字');
+        if (visLen(row[1]) > f.value) E(at, 'fields[' + j + '] 内容 "' + row[1] + '" 上限 ' + f.value + ' 字');
+      });
+    }
+    if (s.type === 'document' && Array.isArray(s.lines)) {
+      const L = T.lines;
+      if (s.lines.length < 1 || s.lines.length > L.max) E(at, 'lines 1–' + L.max + ' 段');
+      s.lines.forEach((l, j) => visLen(l) > L.each && E(at, 'lines[' + j + '] ' + visLen(l) + ' 字，每段上限 ' + L.each));
+      const total = s.lines.reduce((n, l) => n + visLen(l), 0);
+      if (total > L.total[fmt]) E(at, '正文共 ' + total + ' 字，' + fmt + ' 上限 ' + L.total[fmt] + '。拆成两张文件');
+    } else if (s.type === 'document') E(at, 'lines 必须是字符串数组（每项一段）');
+    if (s.type === 'telegram' && s.code !== undefined) {
+      const groups = String(s.code).trim().split(/\s+/);
+      if (!groups.every(g => /^\d{2,6}$/.test(g))) E(at, 'code 是空格分隔的数字组，如 "2494 3189 0022"');
+      const G = T.groups;
+      if (groups.length < G.min || groups.length > G.max[fmt]) E(at, '码组 ' + groups.length + ' 个，' + fmt + ' 应在 ' + G.min + '–' + G.max[fmt] + ' 之间');
+      if (s.plain && [...s.plain].length !== groups.length) W(at, 'plain 字数（' + [...s.plain].length + '）≠ 码组数（' + groups.length + '），将不做逐组对译，只显示整句译文。想要逐字译出，请让二者相等');
+    }
+    if (s.type === 'evidence' && s.items !== undefined) {
+      const I = T.items;
+      if (!Array.isArray(s.items) || s.items.length < I.min || s.items.length > I.max) E(at, 'items ' + I.min + '–' + I.max + ' 件');
+      else s.items.forEach((it, j) => {
+        Object.keys(it).forEach(k => ['kind', 'title', 'text', 'subject'].includes(k) || E(at, 'items[' + j + '] 未知字段 "' + k + '"'));
+        if (!I.kinds.includes(it.kind)) E(at, 'items[' + j + '].kind 只能是 ' + I.kinds.join(' / '));
+        if (it.title && visLen(it.title) > I.title) E(at, 'items[' + j + '].title 上限 ' + I.title + ' 字');
+        if (it.text && visLen(it.text) > I.text) E(at, 'items[' + j + '].text 上限 ' + I.text + ' 字');
+        if (it.subject && !SCHEMA.types.profile.enums.photo.includes(it.subject)) E(at, 'items[' + j + '].subject 只能是 ' + SCHEMA.types.profile.enums.photo.join(' / '));
+        if (it.kind === 'photo' && it.text) W(at, 'items[' + j + '] 照片不显示 text，只显示 title');
+      });
+      if (s.circle !== undefined && !(Number.isInteger(s.circle) && s.circle >= 0 && s.circle < (s.items || []).length)) E(at, 'circle 是要红笔圈出的物件序号（从 0 开始）');
+    }
+    if (s.type === 'cipher') {
+      if (typeof s.text !== 'string' || !/^[A-Za-z ]+$/.test(s.text)) E(at, 'text 只能是英文字母和空格（凯撒移位只对 A–Z 有效）。中文密码请用 telegram 镜头');
+      else if (s.text.trim().length > T.letters[fmt]) E(at, 'text 共 ' + s.text.trim().length + ' 个字符（含空格），' + fmt + ' 上限 ' + T.letters[fmt] + '。密码盘对照表最多两行');
+      if (!(Number.isInteger(s.shift) && s.shift >= 1 && s.shift <= 25)) E(at, 'shift 是 1–25 的整数');
+    }
+    if (s.type === 'diagram' && Array.isArray(s.nodes)) {
+      const N = T.nodes;
+      if (s.nodes.length < N.min || s.nodes.length > N.max) E(at, 'nodes ' + N.min + '–' + N.max + ' 个');
+      if (s.layout === 'chain' && s.nodes.length > N.chain[fmt]) E(at, 'chain 布局在 ' + fmt + ' 最多 ' + N.chain[fmt] + ' 个节点');
+      const ids = new Set();
+      s.nodes.forEach((nd, j) => {
+        Object.keys(nd).forEach(k => ['id', 'label', 'sub'].includes(k) || E(at, 'nodes[' + j + '] 未知字段 "' + k + '"'));
+        if (!nd.id) E(at, 'nodes[' + j + '] 缺少 id');
+        if (ids.has(nd.id)) E(at, 'nodes id 重复：' + nd.id);
+        ids.add(nd.id);
+        if (!nd.label) E(at, 'nodes[' + j + '] 缺少 label');
+        else if (visLen(nd.label) > N.label) E(at, 'nodes[' + j + '].label "' + nd.label + '" 上限 ' + N.label + ' 字');
+        if (nd.sub && visLen(nd.sub) > N.sub) E(at, 'nodes[' + j + '].sub 上限 ' + N.sub + ' 字');
+      });
+      if (!Array.isArray(s.edges) || s.edges.length > T.edges.max) E(at, 'edges 是 [["起点id","终点id","标签"], …]，最多 ' + T.edges.max + ' 条');
+      else s.edges.forEach((e, j) => {
+        if (!Array.isArray(e) || e.length < 2) return E(at, 'edges[' + j + '] 应为 ["起点id","终点id","可选标签"]');
+        if (!ids.has(e[0]) || !ids.has(e[1])) E(at, 'edges[' + j + '] 引用了不存在的节点 id');
+        if (e[2] && visLen(e[2]) > T.edges.label) E(at, 'edges[' + j + '] 标签上限 ' + T.edges.label + ' 字');
+      });
+      if (s.focus !== undefined && !ids.has(s.focus)) E(at, 'focus 必须是某个节点的 id');
+      if (s.layout === 'tree' && Array.isArray(s.edges)) {
+        const root = s.nodes[0] && s.nodes[0].id;
+        const kids = s.edges.filter(e => e[0] === root).map(e => e[1]);
+        if (kids.length > 4) E(at, 'tree 布局：根节点（nodes 第一个）最多 4 个子节点');
+        const placed = new Set([root, ...kids, ...s.edges.filter(e => kids.includes(e[0])).map(e => e[1])]);
+        s.nodes.forEach(nd => placed.has(nd.id) || E(at, 'tree 布局：节点 ' + nd.id + ' 不在根→子→孙三层里。树只认 nodes[0] 为根'));
+      }
+      if (s.layout === 'hub' && s.nodes.length > 7) E(at, 'hub 布局最多 1 个中心 + 6 个外围');
+    }
+    if (s.type === 'map' && Array.isArray(s.stops)) {
+      const M = T.stops;
+      if (s.stops.length < M.min || s.stops.length > M.max) E(at, 'stops ' + M.min + '–' + M.max + ' 个');
+      s.stops.forEach((st, j) => {
+        Object.keys(st).forEach(k => ['label', 'note'].includes(k) || E(at, 'stops[' + j + '] 未知字段 "' + k + '"'));
+        if (!st.label) E(at, 'stops[' + j + '] 缺少 label');
+        else if (visLen(st.label) > M.label) E(at, 'stops[' + j + '].label 上限 ' + M.label + ' 字');
+        if (st.note && visLen(st.note) > M.note) E(at, 'stops[' + j + '].note 上限 ' + M.note + ' 字');
+      });
+      if (s.seed !== undefined && !Number.isInteger(s.seed)) E(at, 'seed 是整数（换一个数就换一张街区图）');
+    }
+    if (s.type === 'device' && s.labels !== undefined) {
+      if (!Array.isArray(s.labels) || s.labels.length > T.labels.max) E(at, 'labels 最多 ' + T.labels.max + ' 条');
+      else s.labels.forEach((l, j) => visLen(l) > T.labels.each && E(at, 'labels[' + j + '] 上限 ' + T.labels.each + ' 字'));
+    }
+  });
+  // 叙事提醒
+  if (Array.isArray(shots) && shots.length) {
+    if (shots[0].type !== 'cover') W('结构', '第一镜建议用 cover（档案袋封面）定调');
+    if (shots[shots.length - 1].type !== 'close') W('结构', '最后一镜建议用 close（结案）收尾');
+    const worlds = shots.map(s => SCHEMA.world[s.type]).filter(Boolean);
+    if (!worlds.includes('blueprint')) W('结构', '全片没有蓝图镜头（cipher / diagram / map / device）。这套风格的看点是"档案 ↔ 蓝图"切换，至少放一个');
+    if (!worlds.includes('dossier')) W('结构', '全片没有档案镜头');
+    let run = 1;
+    for (let i = 1; i < shots.length; i++) {
+      run = shots[i].type === shots[i - 1].type ? run + 1 : 1;
+      if (run === 3) W('结构', '第 ' + (i - 1) + '–' + (i + 1) + ' 镜连续三个 ' + shots[i].type + '，观众会疲劳。中间插一个别的镜头');
+    }
+    const missingSay = shots.filter(s => !s.say).length;
+    if (missingSay > shots.length / 2) W('字幕', '超过一半镜头没有 say。短视频没有旁白字幕时很难看懂剧情');
+  }
+  return { errors, warnings };
+};
+
+if (typeof DB !== 'undefined') Object.assign(DB, { SCHEMA, validateStory, visLen });
+
+
+// 密档蓝图 · 档案面镜头：cover 封面 / profile 人物档案 / document 文件 / telegram 电报 / evidence 线索板 / close 结案
+// 每个镜头 = plan（只按字数算时间，node 端也能跑）+ draw（按时间画一帧）。版式按横竖屏分别写死。
+DB.Shots = {};
+DB.HOLD = 1.4;
+DB.finish = (B, s, last) => {
+  B.dur = Math.max(last + DB.HOLD, s.say ? DB.Text.readTime(s.say) + .7 : 0, 2.8) + (s.extra || 0);
+  return B;
+};
+const tt = DB.Text.typeTime;
+
+// ───── 档案袋（封面、结案共用）─────────────────────────────
+const envGeo = F => {
+  if (F.P) {
+    const w = F.W * .7;
+    const h = w * 1.42;
+    return { x: F.cx - w / 2, y: F.cy - h / 2, w, h, rot: -1.5 };
+  }
+  const h = F.H * .82;
+  const w = h * .7;
+  return { x: F.W / 2 - w / 2, y: F.H * .455 - h / 2, w, h, rot: -2 };
+};
+const drawEnvelope = (ctx, t, s, F, B, S, closing) => {
+  const g = envGeo(F);
+  const en = DB.enter(t, B.in, .8, 'bottom', F.H * .9, 5);
+  if (!en.alpha) return;
+  DB.local(ctx, g.x + en.dx, g.y + en.dy, g.w, g.h, g.rot + en.rot, () => {
+    const E = DB.envelope(ctx, g.w, g.h, { lift: en.lift, seed: 3 });
+    const u = E.u;
+    const values = [S.case.no, S.coverTitle || s.title, S.case.level, S.case.date];
+    values.forEach((v, i) => {
+      if (!v) return;
+      const L = DB.Text.layout(ctx, v, { kind: 'type', size: u * 3.4, maxW: E.table.w, maxLines: 1, min: u * 2.4 });
+      DB.Text.draw(ctx, L, { x: E.table.x, y: E.table.y + E.table.rh * i + E.table.rh * .66, t, typeFrom: closing ? -9 : B.table[i], typed: !closing, jitter: true });
+    });
+    // 贴上的白标签
+    const lp = DB.seg(t, B.label, B.label + .35);
+    if (lp > 0) {
+      const lb = E.label;
+      DB.local(ctx, lb.x, lb.y + (1 - DB.E.out(lp)) * -u * 4, lb.w, lb.h, -.8, () => {
+        ctx.globalAlpha = DB.clamp(lp * 2);
+        DB.sheet(ctx, lb.w, lb.h, { color: DB.C.card, lift: 1 - DB.E.out(lp), seed: 11 });
+        ctx.globalAlpha = 1;
+        const main = closing ? (s.line || '') : s.title;
+        if (!closing) {
+          const LT = DB.Text.layout(ctx, main, { kind: 'serif', weight: 900, size: u * 11, min: u * 6.5, maxW: lb.w * .86, maxLines: 1, track: .08 });
+          const ty = s.subtitle ? lb.h * .52 : lb.h * .64;
+          const tp = DB.seg(t, B.title, B.title + .5);
+          ctx.save();
+          ctx.globalAlpha = DB.E.out(tp);
+          DB.Text.draw(ctx, LT, { kind: 'serif', weight: 900, x: lb.w / 2, y: ty, align: 'center', t });
+          ctx.restore();
+          if (s.subtitle) {
+            const LS = DB.Text.layout(ctx, s.subtitle, { kind: 'type', size: u * 3.5, maxW: lb.w * .86, maxLines: 1, min: u * 2.6 });
+            DB.Text.draw(ctx, LS, { x: lb.w / 2, y: lb.h * .8, align: 'center', t, typeFrom: B.sub, typed: true, jitter: true, color: DB.C.inkSoft });
+          }
+        } else if (main) {
+          const LS = DB.Text.layout(ctx, main, { kind: 'type', weight: 700, size: u * 6.4, maxW: lb.w * .84, maxLines: 2, lineH: 1.3, min: u * 4.4 });
+          const y0 = lb.h * .6 - DB.Text.height(LS) / 2 + LS.size * .8;
+          DB.Text.draw(ctx, LS, { x: lb.w / 2, y: y0, align: 'center', t, typeFrom: B.sub, typed: true, jitter: true, weight: 700 });
+        }
+      });
+    }
+    const stampText = s.stamp || (closing ? '结案' : S.case.level);
+    if (stampText) {
+      if (closing) DB.stamp(ctx, g.w * .5, g.h * .47, stampText, u * 17, -9, DB.seg(t, B.stamp, B.stamp + .3));
+      else DB.stamp(ctx, g.w * .77, g.h * .87, stampText, u * 9.5, -12, DB.seg(t, B.stamp, B.stamp + .3));
+    }
+  });
+};
+const planEnvelope = (s, S, closing) => {
+  const B = { in: .15 };
+  B.table = [];
+  let at = closing ? .9 : .85;
+  const values = [S.case.no, S.coverTitle || s.title, S.case.level, S.case.date];
+  values.forEach(v => {
+    B.table.push(at);
+    if (!closing) at += tt(v || '') + .08;
+  });
+  if (closing) {
+    B.stamp = 1.05;
+    B.label = 1.6;
+    B.sub = 2.0;
+    B.shakes = [B.stamp + .14];
+    return DB.finish(B, s, B.sub + tt(s.line || ''));
+  }
+  B.label = at + .1;
+  B.title = B.label + .3;
+  B.sub = B.title + .45;
+  B.stamp = B.sub + tt(s.subtitle || '') + .35;
+  B.shakes = [B.stamp + .14];
+  return DB.finish(B, s, B.stamp + .3);
+};
+DB.Shots.cover = {
+  world: 'dossier',
+  plan: (s, F, S) => planEnvelope(s, S, false),
+  draw: (ctx, t, s, F, B, S) => drawEnvelope(ctx, t, s, F, B, S, false),
+};
+DB.Shots.close = {
+  world: 'dossier',
+  plan: (s, F, S) => planEnvelope(s, S, true),
+  draw: (ctx, t, s, F, B, S) => drawEnvelope(ctx, t, s, F, B, S, true),
+};
+
+// ───── 人物档案卡 ─────────────────────────────────────────
+const profileGeo = F => {
+  if (F.P) {
+    const w = F.safe.w;
+    const h = F.safe.h * .96;
+    return { x: F.safe.x, y: F.cy - h / 2, w, h, rot: -1 };
+  }
+  const w = F.W * .68;
+  const h = w * .6;
+  return { x: F.W / 2 - w / 2, y: F.H * .5 - h / 2, w, h, rot: -1.2 };
+};
+DB.Shots.profile = {
+  world: 'dossier',
+  plan: (s, F, S) => {
+    const B = { in: .15, photo: .55, name: 1.0 };
+    B.code = B.name + .45;
+    let at = B.code + tt(s.code || '') + .15;
+    B.fields = (s.fields || []).map(([, v]) => {
+      const a = at;
+      at += tt(v, 1.6) + .1;
+      return a;
+    });
+    B.note = at + .05;
+    at = B.note + tt('备注：' + (s.note || ''), 2) + .1;
+    B.redact = at;
+    B.underline = at;
+    if (/\[\[|\*\*/.test(JSON.stringify(s))) at += .8;
+    B.mark = at;
+    if (s.mark) at += s.mark.length * .085 + .3;
+    B.stamp = s.stamp ? at + .1 : null;
+    B.shakes = s.stamp ? [B.stamp + .14] : [];
+    return DB.finish(B, s, s.stamp ? B.stamp + .3 : at);
+  },
+  draw: (ctx, t, s, F, B) => {
+    const g = profileGeo(F);
+    const en = DB.enter(t, B.in, .75, F.P ? 'bottom' : 'right', F.W, 4);
+    if (!en.alpha) return;
+    const u = F.u;
+    DB.local(ctx, g.x + en.dx, g.y + en.dy, g.w, g.h, g.rot + en.rot, () => {
+      const { w, h } = g;
+      DB.sheet(ctx, w, h, { color: DB.C.card, lift: en.lift, seed: 4 });
+      const pad = F.P ? w * .07 : w * .045;
+      // 卡片横线
+      ctx.strokeStyle = 'rgba(120,140,160,.22)';
+      ctx.lineWidth = 1.2;
+      const ruleTop = F.P ? h * .085 : h * .15;
+      for (let y = ruleTop + u * 6; y < h - u * 2; y += u * 6) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(179,48,42,.55)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(0, ruleTop);
+      ctx.lineTo(w, ruleTop);
+      ctx.moveTo(0, ruleTop + 4);
+      ctx.lineTo(w, ruleTop + 4);
+      ctx.stroke();
+      ctx.fillStyle = DB.C.inkSoft;
+      ctx.font = DB.font('serif', u * 2, 700);
+      ctx.fillText('人 员 档 案', pad, ruleTop - u * 2.2);
+      ctx.font = DB.font('type', u * 1.9, 400);
+      ctx.fillText('PERSONNEL FILE', pad + u * 15, ruleTop - u * 2.2);
+      // 照片 + 回形针
+      const ph = F.P
+        ? { x: pad, y: ruleTop + u * 3.5, w: w * .42, h: w * .42 * 1.25 }
+        : { x: pad, y: ruleTop + u * 4.5, w: w * .27, h: w * .27 * 1.25 };
+      const pp = DB.enter(t, B.photo, .55, 'top', F.H * .5, 8);
+      if (pp.alpha) {
+        DB.local(ctx, ph.x + pp.dx, ph.y + pp.dy, ph.w, ph.h, -2.5 + pp.rot, () => {
+          DB.photo(ctx, ph.w, ph.h, s.photo || 'man', DB.strSeed(s.name), pp.lift);
+        });
+        if (pp.p >= 1) DB.paperclip(ctx, ph.x + ph.w * .22, ph.y - u * 2.2, u * 10, -6);
+      }
+      // 姓名、代号
+      const col = F.P
+        ? { x: ph.x + ph.w + w * .06, y: ph.y + u * 5, w: w - ph.w - pad * 2 - w * .06 }
+        : { x: ph.x + ph.w + w * .055, y: ph.y + u * 5.5, w: w - ph.w - pad * 2 - w * .055 };
+      const LN = DB.Text.layout(ctx, s.name, { kind: 'serif', weight: 900, size: u * 5.6, min: u * 3.8, maxW: col.w, maxLines: F.P ? 2 : 1, track: .06, lineH: 1.2 });
+      ctx.save();
+      ctx.globalAlpha = DB.E.out(DB.seg(t, B.name, B.name + .4));
+      DB.Text.draw(ctx, LN, { kind: 'serif', weight: 900, x: col.x, y: col.y, t });
+      ctx.restore();
+      let y = col.y + DB.Text.height(LN) - LN.size + u * 5;
+      if (s.code) {
+        const LC = DB.Text.layout(ctx, s.code, { kind: 'type', size: u * 3, maxW: col.w, maxLines: 1, min: u * 2.2 });
+        DB.Text.draw(ctx, LC, { x: col.x, y, t, typeFrom: B.code, typed: true, jitter: true, color: DB.C.red });
+        y += u * 3.5;
+      }
+      // 字段：横屏在右栏，竖屏在照片下方通栏
+      const fx = F.P ? pad : col.x;
+      const fw = F.P ? w - pad * 2 : col.w;
+      let fy = F.P ? ph.y + ph.h + u * 7.5 : y + u * 3.6;
+      const rowH = F.P ? u * 5.6 : u * 6;
+      const labelW = u * 9.5;
+      (s.fields || []).forEach(([k, v], i) => {
+        const ap = DB.seg(t, B.fields[i] - .3, B.fields[i]);
+        ctx.globalAlpha = ap;
+        ctx.fillStyle = DB.C.inkSoft;
+        ctx.font = DB.font('serif', u * 2.2, 700);
+        ctx.fillText(k, fx, fy);
+        ctx.strokeStyle = DB.C.rule;
+        ctx.setLineDash([2, 4]);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(fx + labelW, fy + u * 1.1);
+        ctx.lineTo(fx + fw, fy + u * 1.1);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        const LV = DB.Text.layout(ctx, v, { kind: 'type', size: u * 2.9, maxW: fw - labelW, maxLines: 1, min: u * 2.2, speed: 1.6 });
+        DB.Text.draw(ctx, LV, { x: fx + labelW, y: fy, t, typeFrom: B.fields[i], typed: true, jitter: true, redactAt: B.redact, underlineAt: B.underline });
+        fy += rowH;
+      });
+      // 备注：照片下方通栏
+      if (s.note) {
+        const ny = F.P ? fy + u * 1.5 : Math.max(ph.y + ph.h + u * 7, fy + u * 1);
+        const LNo = DB.Text.layout(ctx, '备注：' + s.note, { kind: 'type', size: u * 2.7, maxW: (w - pad * 2) * (s.mark && !F.P ? .66 : 1), maxLines: 3, lineH: 1.6, min: u * 2.1, speed: 2 });
+        DB.Text.draw(ctx, LNo, { x: pad, y: ny, t, typeFrom: B.note, typed: true, jitter: true, redactAt: B.redact, underlineAt: B.underline });
+      }
+      if (s.mark) {
+        const LM = DB.Text.layout(ctx, s.mark, { kind: 'hand', size: u * 3.8, maxW: F.P ? w * .5 : w * .3, maxLines: 2, lineH: 1.25 });
+        ctx.save();
+        if (F.P) ctx.translate(col.x, ph.y + ph.h - u * 4);
+        else ctx.translate(w - pad - LM.lines[0].width, h - u * 5.5);
+        ctx.rotate(-.06);
+        DB.hand(ctx, LM, { x: 0, y: 0, t, from: B.mark });
+        ctx.restore();
+      }
+      if (s.stamp) DB.stamp(ctx, F.P ? ph.x + ph.w * .74 : w * .82, F.P ? ph.y + ph.h * .14 : h * .2, s.stamp, u * 6.5, -10, DB.seg(t, B.stamp, B.stamp + .3));
+    });
+  },
+};
+
+// ───── 文件 / 密信 ─────────────────────────────────────────
+const docGeo = F => {
+  if (F.P) {
+    const w = F.safe.w;
+    const h = Math.min(F.safe.h * 1.02, w * 1.36);
+    return { x: F.safe.x, y: F.cy - h / 2, w, h, rot: 1 };
+  }
+  const h = F.H * .86;
+  const w = h * .78;
+  return { x: F.W * .45 - w / 2, y: F.H * .45 - h / 2, w, h, rot: 1.2 };
+};
+const docBody = s => (s.lines || []).map(l => '　　' + l);
+DB.DOC_SPEED = 2.4;
+DB.Shots.document = {
+  world: 'dossier',
+  plan: (s, F, S) => {
+    const B = { in: .15, heading: .75 };
+    B.meta = B.heading + tt(s.heading, 1.6) + .1;
+    let at = B.meta + .3;
+    B.lines = docBody(s).map(l => {
+      const a = at;
+      at += tt(l, DB.DOC_SPEED) + .06;
+      return a;
+    });
+    B.redact = at;
+    B.underline = at;
+    if (/\[\[|\*\*/.test(JSON.stringify(s.lines))) at += .8;
+    B.mark = at;
+    if (s.mark) at = B.mark + s.mark.length * .085 + .3;
+    B.stamp = s.stamp ? at + .1 : null;
+    B.shakes = s.stamp ? [B.stamp + .14] : [];
+    return DB.finish(B, s, s.stamp ? B.stamp + .3 : at);
+  },
+  draw: (ctx, t, s, F, B, S) => {
+    const g = docGeo(F);
+    const u = F.u;
+    const en = DB.enter(t, B.in, .75, 'bottom', F.H, 4);
+    if (!en.alpha) return;
+    DB.local(ctx, g.x + en.dx, g.y + en.dy, g.w, g.h, g.rot + en.rot, () => {
+      const { w, h } = g;
+      DB.sheet(ctx, w, h, { lift: en.lift, fold: .5, seed: 8 });
+      const pad = w * .1;
+      // 抬头
+      const LH = DB.Text.layout(ctx, s.heading, { kind: 'type', weight: 700, size: u * 3.6, maxW: w - pad * 2, maxLines: 2, lineH: 1.35, min: u * 2.8, speed: 1.6 });
+      DB.Text.draw(ctx, LH, { x: w / 2, y: h * .1, align: 'center', t, typeFrom: B.heading, typed: true, jitter: true, weight: 700 });
+      const ry = h * .1 + DB.Text.height(LH) - LH.size + u * 2.6;
+      ctx.globalAlpha = DB.seg(t, B.meta - .2, B.meta + .2);
+      ctx.strokeStyle = DB.C.ink;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(pad, ry);
+      ctx.lineTo(w - pad, ry);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad, ry + 5);
+      ctx.lineTo(w - pad, ry + 5);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      const meta = '编号 ' + (S.case.no || '—') + '　　' + (S.case.date || '');
+      const LMt = DB.Text.layout(ctx, meta, { kind: 'type', size: u * 2, maxW: w - pad * 2, maxLines: 1 });
+      DB.Text.draw(ctx, LMt, { x: w - pad, y: ry + u * 4, align: 'right', t, typeFrom: B.meta, typed: true, color: DB.C.inkSoft });
+      // 正文：字号在上下限之间自动取最大能放下的
+      let y = ry + u * 9.5;
+      const bottom = h * (s.stamp ? .8 : .9);
+      const paras = docBody(s);
+      const budget = bottom - y;
+      const maxS = F.P ? u * 4.6 : u * 4.1;
+      const minS = F.P ? u * 2.8 : u * 2.4;
+      let size = maxS;
+      let Ls;
+      for (;;) {
+        Ls = paras.map(line => DB.Text.layout(ctx, line, { kind: 'type', size, min: size, maxW: w - pad * 2, maxLines: 99, lineH: 1.85, speed: DB.DOC_SPEED }));
+        const total = Ls.reduce((n, L) => n + L.lines.length * L.lineH + size * .4, 0);
+        if (total <= budget || size <= minS) break;
+        size = Math.max(minS, size * .95);
+      }
+      Ls.forEach((L, i) => {
+        DB.Text.draw(ctx, L, { x: pad, y, t, typeFrom: B.lines[i], typed: true, jitter: true, redactAt: B.redact, underlineAt: B.underline });
+        y += L.lines.length * L.lineH + size * .4;
+      });
+      if (y - size > bottom + 2) DB.issue('文字放不下', '文件正文', '正文超出纸面。请删减 lines');
+      if (s.mark && F.P) {
+        const LM = DB.Text.layout(ctx, s.mark, { kind: 'hand', size: u * 4.2, maxW: w * .5, maxLines: 1, min: u * 3.2 });
+        ctx.save();
+        ctx.translate(pad, h * .9);
+        ctx.rotate(-.05);
+        DB.hand(ctx, LM, { x: 0, y: 0, t, from: B.mark });
+        ctx.restore();
+      }
+      if (s.stamp) DB.stamp(ctx, w * .78, h * .87, s.stamp, u * 6, -8, DB.seg(t, B.stamp, B.stamp + .3));
+    });
+    // 横屏：红笔批注写在旁边的便条上
+    if (s.mark && !F.P) {
+      const nw = F.W * .17;
+      const nh = F.H * .26;
+      const ne = DB.enter(t, B.mark - .55, .5, 'right', F.W * .4, 10);
+      if (ne.alpha) {
+        DB.local(ctx, F.W * .74 + ne.dx, F.H * .2 + ne.dy, nw, nh, 5 + ne.rot, () => {
+          DB.sheet(ctx, nw, nh, { color: DB.C.paperWarm, lift: ne.lift, seed: 9 });
+          DB.tape(ctx, nw / 2, 0, nw * .45, u * 3, -3);
+          const LM = DB.Text.layout(ctx, s.mark, { kind: 'hand', size: u * 4, maxW: nw * .8, maxLines: 3, lineH: 1.3 });
+          DB.hand(ctx, LM, { x: nw * .1, y: nh * .3 + LM.size * .4, t, from: B.mark });
+        });
+      }
+    }
+  },
+};
+
+// ───── 电报：密码组 + 红笔逐字译出 ─────────────────────────
+const groupsOf = s => String(s.code).trim().split(/\s+/);
+const telGeo = F => {
+  if (F.P) {
+    const w = F.safe.w;
+    const h = F.safe.h * .9;
+    return { x: F.safe.x, y: F.cy - h / 2, w, h, rot: -1, cols: 4 };
+  }
+  const w = F.W * .8;
+  const h = F.H * .62;
+  return { x: F.W / 2 - w / 2, y: F.H * .45 - h / 2, w, h, rot: -.8, cols: 8 };
+};
+DB.Shots.telegram = {
+  world: 'dossier',
+  plan: (s, F, S) => {
+    const B = { in: .15, meta: .8 };
+    let at = B.meta + tt((s.from || '') + (s.to || '') + (S.case.date || '')) + .3;
+    B.groups = groupsOf(s).map(gr => {
+      const a = at;
+      at += tt(gr) + .05;
+      return a;
+    });
+    at += .35;
+    const chars = [...(s.plain || '')];
+    const paired = chars.length === B.groups.length;
+    B.decode = B.groups.map((_, i) => at + i * .24);
+    if (paired) at += B.groups.length * .24 + .3;
+    B.summary = at;
+    at += chars.length * .085 + .3;
+    B.stamp = s.stamp ? at : null;
+    B.shakes = s.stamp ? [B.stamp + .14] : [];
+    return DB.finish(B, s, s.stamp ? B.stamp + .3 : at);
+  },
+  draw: (ctx, t, s, F, B, S) => {
+    const g = telGeo(F);
+    const u = F.u;
+    const en = DB.enter(t, B.in, .75, 'right', F.W, 5);
+    if (!en.alpha) return;
+    const printed = 'rgba(95,62,40,.82)';
+    DB.local(ctx, g.x + en.dx, g.y + en.dy, g.w, g.h, g.rot + en.rot, () => {
+      const { w, h } = g;
+      DB.sheet(ctx, w, h, { color: DB.C.telegram, lift: en.lift, seed: 12 });
+      const pad = F.P ? w * .07 : w * .045;
+      ctx.fillStyle = printed;
+      ctx.strokeStyle = printed;
+      ctx.font = DB.font('serif', u * 6, 900);
+      ctx.fillText('电　报', pad, pad + u * 5);
+      ctx.font = DB.font('type', u * 1.9, 700);
+      ctx.fillText('TELEGRAM', pad + u * 0.3, pad + u * 8.6);
+      // 发报 / 收报 / 日期
+      const meta = [['发报', s.from], ['收报', s.to], ['日期', S.case.date]];
+      const mx = F.P ? pad : pad + u * 30;
+      const my = F.P ? pad + u * 14 : pad + u * 1.5;
+      let typeAt = B.meta;
+      meta.forEach(([k, v], i) => {
+        const x = F.P ? mx : mx + i * (w - mx - pad) / 3;
+        const y = F.P ? my + i * u * 5 : my + u * 4.2;
+        ctx.fillStyle = printed;
+        ctx.font = DB.font('serif', u * 2, 700);
+        ctx.fillText(k, x, y);
+        ctx.beginPath();
+        ctx.lineWidth = 1.2;
+        ctx.moveTo(x + u * 6, y + u * 1);
+        ctx.lineTo(x + (F.P ? w - pad * 2 : (w - mx - pad) / 3 - u * 3), y + u * 1);
+        ctx.stroke();
+        if (v) {
+          const L = DB.Text.layout(ctx, v, { kind: 'type', size: u * 2.7, maxW: F.P ? w - pad * 2 - u * 7 : (w - mx - pad) / 3 - u * 10, maxLines: 1, min: u * 2 });
+          DB.Text.draw(ctx, L, { x: x + u * 7, y, t, typeFrom: typeAt, typed: true, jitter: true });
+          typeAt += tt(v);
+        }
+      });
+      const top = F.P ? my + u * 15 : pad + u * 13;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pad, top);
+      ctx.lineTo(w - pad, top);
+      ctx.stroke();
+      // 码组格
+      const groups = groupsOf(s);
+      const cols = g.cols;
+      const rows = Math.ceil(groups.length / cols);
+      const cw = (w - pad * 2) / cols;
+      const ch = DB.clamp((h * (F.P ? .62 : .5) - top) / rows, u * 12, u * 17);
+      const gy = top + u * 3;
+      ctx.lineWidth = 1.1;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) ctx.strokeRect(pad + c * cw, gy + r * ch, cw, ch);
+      }
+      const chars = [...(s.plain || '')];
+      const paired = chars.length === groups.length;
+      groups.forEach((gr, i) => {
+        const c = i % cols;
+        const r = Math.floor(i / cols);
+        const cx = pad + c * cw + cw / 2;
+        const L = DB.Text.layout(ctx, gr, { kind: 'type', weight: 700, size: u * 3.7, maxW: cw * .9, maxLines: 1, track: .1 });
+        DB.Text.draw(ctx, L, { x: cx, y: gy + r * ch + (paired ? ch * .4 : ch * .6), align: 'center', t, typeFrom: B.groups[i], typed: true, jitter: true, weight: 700 });
+        if (paired) {
+          const LD = DB.Text.layout(ctx, chars[i], { kind: 'hand', size: u * 4.6, maxW: cw, maxLines: 1 });
+          DB.hand(ctx, LD, { x: cx, y: gy + r * ch + ch * .86, align: 'center', t, from: B.decode[i], per: .2 });
+        }
+      });
+      // 译文
+      if (s.plain) {
+        const sy = gy + rows * ch + u * 7;
+        ctx.fillStyle = printed;
+        ctx.font = DB.font('serif', u * 2.2, 700);
+        ctx.fillText('译文', pad, sy);
+        const LS = DB.Text.layout(ctx, '→ ' + s.plain, { kind: 'hand', size: u * 4.6, maxW: w - pad * 2 - u * 8, maxLines: 2, lineH: 1.2 });
+        DB.hand(ctx, LS, { x: pad + u * 7, y: sy + u * .6, t, from: B.summary });
+      }
+      // 印刷页脚
+      ctx.fillStyle = printed;
+      ctx.strokeStyle = printed;
+      ctx.lineWidth = 1.2;
+      const fy = h - pad * (F.P ? .8 : .9);
+      ctx.beginPath();
+      ctx.moveTo(pad, fy - u * 3.6);
+      ctx.lineTo(w - pad, fy - u * 3.6);
+      ctx.stroke();
+      ctx.font = DB.font('serif', u * 1.7, 700);
+      const foot = ['收到时间', '译电员', '页次　1 / 1'];
+      foot.forEach((f, i) => ctx.fillText(f, pad + i * (w - pad * 2) / 3, fy));
+      if (s.stamp) DB.stamp(ctx, w * .82, F.P ? pad + u * 5 : h * .82, s.stamp, u * 5.5, -9, DB.seg(t, B.stamp, B.stamp + .3));
+    });
+  },
+};
+
+// ───── 线索板：散落的照片、便条、车票、剪报，红线串起，落到结论 ─────
+const EV = {
+  L: {
+    2: [[.3, .42, -4], [.62, .47, 3]],
+    3: [[.21, .38, -5], [.47, .56, 2], [.72, .36, 4]],
+    4: [[.16, .36, -5], [.38, .6, 3], [.58, .32, -2], [.78, .56, 4]],
+    concl: { 2: [.83, .74], 3: [.8, .8], 4: [.6, .86] },
+    size: .19,
+  },
+  P: {
+    2: [[.3, .24, -4], [.64, .47, 3]],
+    3: [[.29, .22, -4], [.65, .35, 3], [.32, .5, -2]],
+    4: [[.27, .2, -4], [.67, .265, 3], [.29, .455, -2], [.67, .52, 4]],
+    concl: { 2: [.48, .64], 3: [.62, .655], 4: [.46, .675] },
+    size: { 2: .38, 3: .36, 4: .32 },
+  },
+};
+const evSize = (kind, base) => ({
+  photo: [base, base * 1.22], note: [base * 1.02, base * .86], ticket: [base * 1.15, base * .6], clip: [base * .98, base * 1.12],
+}[kind]);
+DB.Shots.evidence = {
+  world: 'dossier',
+  plan: (s, F, S) => {
+    const n = s.items.length;
+    const B = { items: s.items.map((_, i) => .2 + i * .38) };
+    const landed = B.items[n - 1] + .6;
+    B.text = s.items.map((it, i) => B.items[i] + .45);
+    B.thread = landed + .2;
+    B.threadDur = n * .45;
+    B.concl = B.thread + B.threadDur - .2;
+    B.conclText = B.concl + .5;
+    let at = B.conclText + (s.conclusion || '').length * .085 + .2;
+    B.circle = at;
+    if (s.circle !== undefined) at += .7;
+    return DB.finish(B, s, at);
+  },
+  draw: (ctx, t, s, F, B) => {
+    const u = F.u;
+    const lay = F.P ? EV.P : EV.L;
+    const n = s.items.length;
+    const slots = lay[n];
+    const base = F.W * (typeof lay.size === 'number' ? lay.size : lay.size[n]);
+    const pins = [];
+    const rects = [];
+    // 先算钉子位置，红线画在纸片下面（只在纸片之间露出），钉子压在最上层
+    const pinAt = (i, lifted) => {
+      const [sx, sy, rot] = slots[i];
+      const [, h] = evSize(s.items[i].kind, base);
+      return { x: F.W * sx + Math.sin(rot * Math.PI / 180) * h * .42, y: F.H * sy - Math.cos(rot * Math.PI / 180) * h * .42 };
+    };
+    {
+      const [ccx0, ccy0] = lay.concl[n];
+      const chh0 = F.P ? F.H * .085 : F.H * .15;
+      const pts = s.items.map((_, i) => pinAt(i));
+      if (s.conclusion) pts.push({ x: F.W * ccx0, y: F.H * ccy0 - chh0 * .3 });
+      if (t > B.thread) DB.thread(ctx, pts, DB.E.inOut(DB.seg(t, B.thread, B.thread + B.threadDur)), Math.max(2.4, u * .32));
+    }
+    s.items.forEach((it, i) => {
+      const [sx, sy, rot] = slots[i];
+      const [w, h] = evSize(it.kind, base);
+      const cx = F.W * sx;
+      const cy = F.H * sy;
+      rects.push({ cx, cy, w, h, rot });
+      const en = DB.enter(t, B.items[i], .55, 'top', F.H * .9, rot * 3);
+      if (!en.alpha) return;
+      DB.local(ctx, cx - w / 2 + en.dx, cy - h / 2 + en.dy, w, h, rot + en.rot, () => {
+        DB.Shots.evidence.item(ctx, it, w, h, u, t, B.text[i], en.lift, i);
+      });
+      const pinPos = { x: cx + Math.sin(rot * Math.PI / 180) * h * .42, y: cy - Math.cos(rot * Math.PI / 180) * h * .42 };
+      if (en.p >= 1) pins.push(pinPos);
+      else pins.push(null);
+    });
+    // 结论便条
+    const [ccx, ccy] = lay.concl[n];
+    const cw = F.P ? F.W * .44 : F.W * .2;
+    const chh = F.P ? F.H * .085 : F.H * .15;
+    const cen = { x: F.W * ccx, y: F.H * ccy };
+    const conclPin = { x: cen.x, y: cen.y - chh * .3 };
+    if (s.conclusion) {
+      const en = DB.enter(t, B.concl, .45, 'bottom', F.H * .4, -6);
+      if (en.alpha) {
+        DB.local(ctx, cen.x - cw / 2 + en.dx, cen.y - chh / 2 + en.dy, cw, chh, -2 + en.rot, () => {
+          DB.sheet(ctx, cw, chh, { color: DB.C.card, lift: en.lift, seed: 31 });
+          const L = DB.Text.layout(ctx, s.conclusion, { kind: 'hand', size: u * 4.4, maxW: cw * .86, maxLines: 2, lineH: 1.2, min: u * 3.4 });
+          const y0 = chh / 2 - DB.Text.height(L) / 2 + L.size * .85 + u * .8;
+          DB.hand(ctx, L, { x: cw / 2, y: y0, align: 'center', t, from: B.conclText });
+        });
+      }
+    }
+    pins.forEach((pp, i) => pp && DB.pin(ctx, pp.x, pp.y, u * 1.2, DB.seg(t, B.items[i] + .5, B.items[i] + .75)));
+    if (s.conclusion && t > B.concl + .4) DB.pin(ctx, conclPin.x, conclPin.y, u * 1.2, DB.seg(t, B.concl + .4, B.concl + .6));
+    if (s.circle !== undefined && rects[s.circle]) {
+      const r = rects[s.circle];
+      DB.penCircle(ctx, r.cx, r.cy + u, r.w * .62, r.h * .6, DB.E.inOut(DB.seg(t, B.circle, B.circle + .6)), DB.C.red, Math.max(3, u * .45), s.circle + 5);
+    }
+  },
+  item: (ctx, it, w, h, u, t, at, lift, i) => {
+    if (it.kind === 'photo') {
+      DB.photo(ctx, w, h, it.subject || 'man', 100 + i, lift);
+      if (it.title) {
+        const L = DB.Text.layout(ctx, it.title, { kind: 'type', size: u * 2.4, maxW: w * .8, maxLines: 1, min: u * 1.8 });
+        const lw = L.lines[0].width + u * 3;
+        ctx.save();
+        ctx.translate(w / 2, h - u * 3.8);
+        ctx.rotate(.03);
+        ctx.fillStyle = '#f3efe4';
+        ctx.fillRect(-lw / 2, -u * 2.2, lw, u * 4);
+        DB.Text.draw(ctx, L, { x: 0, y: u * .8, align: 'center', t, typeFrom: at, typed: true, jitter: true });
+        ctx.restore();
+      }
+      return;
+    }
+    const colors = { note: '#efe6c8', ticket: '#d8ceaa', clip: '#e3ded2' };
+    DB.sheet(ctx, w, h, { color: colors[it.kind], lift, seed: 40 + i });
+    const pad = w * .09;
+    if (it.kind === 'note') {
+      ctx.strokeStyle = 'rgba(110,130,150,.25)';
+      ctx.lineWidth = 1;
+      for (let y = h * .3; y < h - 4; y += u * 4.6) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      if (it.title) {
+        ctx.fillStyle = DB.C.inkSoft;
+        ctx.font = DB.font('type', u * 2, 700);
+        ctx.fillText(it.title, pad, h * .2);
+      }
+      const L = DB.Text.layout(ctx, it.text || '', { kind: 'hand', size: u * 3.6, maxW: w - pad * 2, maxLines: 3, lineH: 1.28, min: u * 2.8 });
+      DB.hand(ctx, L, { x: pad, y: h * .3 + u * 3.6, t, from: at, color: DB.C.ink, per: .05 });
+    } else if (it.kind === 'ticket') {
+      ctx.fillStyle = DB.C.desk;
+      for (let y = u * 1.2; y < h; y += u * 2.4) {
+        ctx.beginPath();
+        ctx.arc(w * .78, y, u * .45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(80,60,30,.5)';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(u * 1.2, u * 1.2, w * .78 - u * 2.4, h - u * 2.4);
+      const L = DB.Text.layout(ctx, it.title || '', { kind: 'serif', weight: 900, size: u * 4.2, maxW: w * .66, maxLines: 1, min: u * 2.8 });
+      ctx.save();
+      ctx.globalAlpha = DB.seg(t, at - .3, at);
+      DB.Text.draw(ctx, L, { kind: 'serif', weight: 900, x: w * .39, y: h * .45, align: 'center', t });
+      ctx.restore();
+      const LT = DB.Text.layout(ctx, it.text || '', { kind: 'type', size: u * 2, maxW: w * .66, maxLines: 2, lineH: 1.3, min: u * 1.6 });
+      DB.Text.draw(ctx, LT, { x: w * .39, y: h * .7, align: 'center', t, typeFrom: at, typed: true, jitter: true });
+      ctx.save();
+      ctx.translate(w * .89, h / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = 'rgba(80,60,30,.6)';
+      ctx.font = DB.font('type', u * 1.7, 700);
+      ctx.textAlign = 'center';
+      ctx.fillText('No.' + String(4000 + i * 731).padStart(5, '0'), 0, u * .6);
+      ctx.restore();
+    } else {
+      const L = DB.Text.layout(ctx, it.title || '', { kind: 'serif', weight: 900, size: u * 3.6, maxW: w - pad * 2, maxLines: 2, lineH: 1.2, min: u * 2.6 });
+      ctx.save();
+      ctx.globalAlpha = DB.seg(t, at - .3, at);
+      DB.Text.draw(ctx, L, { kind: 'serif', weight: 900, x: pad, y: pad + L.size, t });
+      ctx.restore();
+      let y = pad + DB.Text.height(L) + u * 3;
+      const LT = DB.Text.layout(ctx, it.text || '', { kind: 'type', size: u * 2.1, maxW: w - pad * 2, maxLines: 3, lineH: 1.5, min: u * 1.7 });
+      DB.Text.draw(ctx, LT, { x: pad, y: y + u, t, typeFrom: at, typed: true, jitter: true });
+      y += DB.Text.height(LT) + u * 3;
+      ctx.fillStyle = 'rgba(60,55,50,.18)';
+      const r = DB.rng(i + 7);
+      for (; y < h - pad; y += u * 2.3) ctx.fillRect(pad, y, (w - pad * 2) * (.55 + r() * .45), u * .9);
+    }
+  },
+};
+
+
+// 密档蓝图 · 蓝图面镜头：cipher 密码盘 / diagram 关系图 / map 路线图 / device 装置剖面
+// 内容区 F.bp：横屏在标题下方、标题栏左上；竖屏在标题下方。
+
+const bpFoot = (ctx, t, s, F, B, S) => {
+  DB.bpHeading(ctx, F, S.fig, s.title, t);
+};
+const noteTime = s => (s.note ? s.note.length * .085 + .4 : 0);
+// 红笔批注写在图名右侧（地图、密码盘用）
+const headNote = (ctx, t, s, F, B) => {
+  if (!s.note) return;
+  const u = F.u;
+  ctx.save();
+  ctx.font = DB.font('tech', u * 4.6, 700);
+  const hw = ctx.measureText(s.title).width;
+  ctx.restore();
+  const x = F.safe.x + Math.max(hw, u * 20) + u * 8;
+  const right = F.P ? F.safe.x + F.safe.w : F.W - u * 50;
+  const L = DB.Text.layout(ctx, s.note, { kind: 'hand', size: u * 4.4, maxW: right - x, maxLines: 2, lineH: 1.1, min: u * 3 });
+  DB.bpNote(ctx, F, L, x, F.safe.y + u * 5.6, t, B.note);
+};
+
+// ───── 密码盘：凯撒移位 ─────────────────────────────────────
+const ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const shiftChar = (c, k) => (ALPHA.includes(c) ? ALPHA[(ALPHA.indexOf(c) + k + 26 * 4) % 26] : c);
+const cipherRows = (text, perRow) => {
+  const words = text.toUpperCase().split(/\s+/).filter(Boolean);
+  const rows = [[]];
+  for (const w of words) {
+    let row = rows[rows.length - 1];
+    if (row.length && row.length + 1 + w.length > perRow) rows.push(row = []);
+    if (row.length) row.push(' ');
+    row.push(...w);
+  }
+  return rows;
+};
+DB.Shots.cipher = {
+  world: 'blueprint',
+  plan: s => {
+    const B = { wheel: .5, letters: 1.3, turn: 1.9 };
+    const n = s.text.replace(/\s/g, '').length;
+    B.pairs = [];
+    let at = 3.0;
+    for (let i = 0; i < n; i++) {
+      B.pairs.push(at);
+      at += i < 3 ? .4 : .2;
+    }
+    B.note = at + .2;
+    return DB.finish(B, s, B.note + noteTime(s));
+  },
+  draw: (ctx, t, s, F, B, S) => {
+    bpFoot(ctx, t, s, F, B, S);
+    const u = F.u;
+    const R = F.P ? F.bp.w * .32 : F.bp.h * .45;
+    const cx = F.P ? F.bp.x + F.bp.w / 2 : F.bp.x + R + u * 5;
+    const cy = F.P ? F.bp.y + R + u * 3 : F.bp.y + F.bp.h / 2;
+    const step = Math.PI * 2 / 26;
+    const ang = i => -Math.PI / 2 + i * step;
+    const decode = s.mode === 'decode';
+    const k = decode ? -s.shift : s.shift;
+    const turn = DB.E.inOut(DB.seg(t, B.turn, B.turn + 1));
+    const rot = -s.shift * step * turn;
+    const wp = DB.seg(t, B.wheel, B.wheel + 1.1);
+    ctx.save();
+    // 中心线
+    DB.ink(ctx, 'center');
+    DB.poly(ctx, [{ x: cx - R - u * 4, y: cy }, { x: cx + R + u * 4, y: cy }], DB.E.inOut(wp));
+    DB.poly(ctx, [{ x: cx, y: cy - R - u * 4 }, { x: cx, y: cy + R + u * 4 }], DB.E.inOut(wp));
+    DB.ink(ctx, 'main');
+    for (const [r, kind, d] of [[R, 'main', 0], [R * .84, 'thin', .1], [R * .68, 'main', .2], [R * .52, 'thin', .3], [R * .14, 'main', .35], [R * .07, 'thin', .4]]) {
+      DB.ink(ctx, kind);
+      DB.arcP(ctx, cx, cy, r, -Math.PI / 2, Math.PI * 1.5, DB.E.inOut(DB.seg(wp, d, d + .65)));
+    }
+    // 刻度与字母
+    const lp = DB.seg(t, B.letters, B.letters + .6);
+    ctx.globalAlpha = lp;
+    DB.ink(ctx, 'thin');
+    for (let i = 0; i < 26; i++) {
+      const a = ang(i) - step / 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * R * .84, cy + Math.sin(a) * R * .84);
+      ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
+      const b = a + rot;
+      ctx.moveTo(cx + Math.cos(b) * R * .52, cy + Math.sin(b) * R * .52);
+      ctx.lineTo(cx + Math.cos(b) * R * .68, cy + Math.sin(b) * R * .68);
+      ctx.stroke();
+    }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    // 当前正在处理的字母
+    const letters = s.text.toUpperCase().replace(/\s/g, '');
+    let cur = -1;
+    B.pairs.forEach((a, i) => { if (t >= a) cur = i; });
+    const active = cur >= 0 && t < B.pairs[cur] + .5 ? cur : -1;
+    const plainOf = c => (decode ? shiftChar(c, k) : c);
+    const hot = active >= 0 ? ALPHA.indexOf(plainOf(letters[active])) : -1;
+    for (let i = 0; i < 26; i++) {
+      const a = ang(i);
+      ctx.font = DB.font('tech', R * .085, 700);
+      ctx.fillStyle = i === hot ? DB.C.bpRed : DB.C.bpLine;
+      ctx.save();
+      ctx.translate(cx + Math.cos(a) * R * .92, cy + Math.sin(a) * R * .92);
+      ctx.rotate(a + Math.PI / 2);
+      ctx.fillText(ALPHA[i], 0, 0);
+      ctx.restore();
+      const b = a + rot;
+      ctx.font = DB.font('tech', R * .07, 400);
+      ctx.fillStyle = i === (hot + s.shift) % 26 && hot >= 0 ? DB.C.bpRed : DB.C.bpDim;
+      ctx.save();
+      ctx.translate(cx + Math.cos(b) * R * .6, cy + Math.sin(b) * R * .6);
+      ctx.rotate(b + Math.PI / 2);
+      ctx.fillText(ALPHA[i], 0, 0);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+    // 转角尺寸
+    if (t > B.turn) {
+      DB.ink(ctx, 'thin');
+      const r = R * .3;
+      DB.arcP(ctx, cx, cy, r, -Math.PI / 2, -Math.PI / 2 + rot, 1);
+      ctx.globalAlpha = DB.seg(t, B.turn + .6, B.turn + 1);
+      ctx.font = DB.font('tech', u * 2, 700);
+      ctx.fillStyle = DB.C.bpLine;
+      const deg = (s.shift * 360 / 26).toFixed(1);
+      ctx.fillText((decode ? '−' : '+') + s.shift + '  ' + deg + '°', cx, cy + R * .3);
+      ctx.globalAlpha = 1;
+    }
+    // 红色指针
+    if (hot >= 0) {
+      const a = ang(hot);
+      DB.ink(ctx, 'main', DB.C.bpRed);
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * R * .14, cy + Math.sin(a) * R * .14);
+      ctx.lineTo(cx + Math.cos(a) * (R + u * 3), cy + Math.sin(a) * (R + u * 3));
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * (R + u * 3), cy + Math.sin(a) * (R + u * 3), u * .7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    // 对照表
+    const perRow = F.P ? 9 : 11;
+    const rows = cipherRows(s.text, perRow);
+    const gutter = u * 11;
+    const tx0 = F.P ? F.bp.x : cx + R + u * 9;
+    const tx = tx0 + gutter;
+    const tw = F.P ? F.bp.w - gutter : F.bp.x + F.bp.w - tx;
+    const cell = Math.min(F.P ? u * 6 : u * 6.4, tw / perRow * .88);
+    const gap = cell * .14;
+    const pairH = cell * 2 + u * 9;
+    const ty = F.P ? cy + R + u * 8 : cy - (rows.length * pairH - u * 4) / 2;
+    const labels = decode ? [['密文', 'CIPHER'], ['明文', 'PLAIN']] : [['明文', 'PLAIN'], ['密文', 'CIPHER']];
+    const tp = DB.seg(t, B.pairs[0] - .6, B.pairs[0]);
+    let n = 0;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    rows.forEach((row, ri) => {
+      const y1 = ty + ri * pairH;
+      const y2 = y1 + cell + u * 4.5;
+      ctx.globalAlpha = tp;
+      ctx.textAlign = 'left';
+      [[y1, labels[0]], [y2, labels[1]]].forEach(([yy, [zh, en]]) => {
+        ctx.font = DB.font('tech', u * 2.3, 700);
+        ctx.fillStyle = DB.C.bpLine;
+        ctx.fillText(zh, tx0, yy + cell * .38);
+        ctx.font = DB.font('tech', u * 1.3, 400);
+        ctx.fillStyle = DB.C.bpDim;
+        ctx.fillText(en, tx0, yy + cell * .78);
+      });
+      ctx.textAlign = 'center';
+      row.forEach((c, ci) => {
+        const x = tx + ci * (cell + gap);
+        if (c === ' ') return;
+        const i = n++;
+        const shown = t >= B.pairs[i];
+        const isHot = i === active;
+        DB.ink(ctx, 'thin', isHot ? DB.C.bpRed : DB.C.bpDim);
+        ctx.globalAlpha = tp;
+        ctx.strokeRect(x, y1, cell, cell);
+        ctx.strokeRect(x, y2, cell, cell);
+        ctx.globalAlpha = 1;
+        ctx.font = DB.font('tech', cell * .58, 700);
+        ctx.fillStyle = DB.C.bpLine;
+        if (t >= B.pairs[i] - .1) ctx.fillText(c, x + cell / 2, y1 + cell / 2 + 1);
+        if (shown) {
+          const q = DB.E.out(DB.seg(t, B.pairs[i], B.pairs[i] + .25));
+          ctx.globalAlpha = q;
+          ctx.fillStyle = isHot ? DB.C.bpRed : DB.C.bpLine;
+          ctx.fillText(shiftChar(c, k), x + cell / 2, y2 + cell / 2 + 1 - (1 - q) * u);
+          DB.ink(ctx, 'thin', isHot ? DB.C.bpRed : DB.C.bpDim);
+          ctx.beginPath();
+          ctx.moveTo(x + cell / 2, y1 + cell + u * .8);
+          ctx.lineTo(x + cell / 2, y2 - u * 1.2);
+          ctx.stroke();
+          DB.arrowHead(ctx, x + cell / 2, y2 - u * .8, Math.PI / 2, u * 1);
+          ctx.globalAlpha = 1;
+        }
+      });
+    });
+    ctx.restore();
+    headNote(ctx, t, s, F, B);
+  },
+};
+
+// ───── 关系图 / 行动链 ─────────────────────────────────────
+const diagramLayout = (s, F) => {
+  const r = F.bp;
+  const u = F.u;
+  const nodes = s.nodes.map(nd => ({ ...nd }));
+  const byId = Object.fromEntries(nodes.map(nd => [nd.id, nd]));
+  let bw = F.P ? F.W * .34 : F.W * .14;
+  let bh = F.P ? u * 12 : u * 12.5;
+  const cx = r.x + r.w / 2;
+  const cy = r.y + r.h / 2;
+  if (s.layout === 'chain') {
+    const n = nodes.length;
+    nodes.forEach((nd, i) => {
+      if (F.P) Object.assign(nd, { x: cx, y: r.y + r.h * (i + .5) / n });
+      else Object.assign(nd, { x: r.x + r.w * (i + .5) / n, y: cy });
+    });
+    if (!F.P) bw = Math.min(bw, r.w / n - u * 7);
+    else bh = Math.min(bh, r.h / n - u * 6);
+  } else if (s.layout === 'hub') {
+    const [hub, ...rest] = nodes;
+    Object.assign(hub, { x: cx, y: cy });
+    const rx = F.P ? r.w * .3 : r.w * .36;
+    const ry = F.P ? r.h * .36 : r.h * .36;
+    if (F.P) bw = F.W * .3;
+    rest.forEach((nd, i) => {
+      const a = -Math.PI / 2 + i * Math.PI * 2 / rest.length;
+      Object.assign(nd, { x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry });
+    });
+  } else {
+    const root = nodes[0];
+    const kids = s.edges.filter(e => e[0] === root.id).map(e => byId[e[1]]).filter(Boolean);
+    const grand = kids.map(k => s.edges.filter(e => e[0] === k.id).map(e => byId[e[1]]).filter(Boolean));
+    const levels = grand.some(g => g.length) ? 3 : 2;
+    const ly = i => r.y + r.h * (i + .5) / levels;
+    Object.assign(root, { x: cx, y: ly(0) });
+    const placeRow = (list, y) => list.forEach((nd, i) => Object.assign(nd, { x: r.x + r.w * (i + .5) / list.length, y }));
+    placeRow(kids, ly(1));
+    const flat = grand.flat();
+    if (flat.length) placeRow(flat, ly(2));
+    const most = Math.max(kids.length, flat.length, 1);
+    bw = Math.min(bw, r.w / most - u * 3);
+    nodes.forEach(nd => { if (nd.x === undefined) Object.assign(nd, { x: cx, y: r.y + r.h - bh }); });
+  }
+  return { nodes, byId, bw, bh };
+};
+const rectEdge = (nd, bw, bh, tx, ty) => {
+  const dx = tx - nd.x;
+  const dy = ty - nd.y;
+  const sx = Math.abs(dx) / (bw / 2 + 6);
+  const sy = Math.abs(dy) / (bh / 2 + 6);
+  const k = 1 / Math.max(sx, sy, 1e-6);
+  return { x: nd.x + dx * k, y: nd.y + dy * k };
+};
+DB.Shots.diagram = {
+  world: 'blueprint',
+  plan: s => {
+    const B = { nodes: s.nodes.map((_, i) => .55 + i * .3) };
+    let at = B.nodes[B.nodes.length - 1] + .7;
+    B.edges = s.edges.map(() => {
+      const a = at;
+      at += .38;
+      return a;
+    });
+    B.focus = at + .15;
+    if (s.focus) at = B.focus + .6;
+    B.note = at;
+    return DB.finish(B, s, at + noteTime(s));
+  },
+  draw: (ctx, t, s, F, B, S) => {
+    bpFoot(ctx, t, s, F, B, S);
+    const u = F.u;
+    const { nodes, byId, bw, bh } = diagramLayout(s, F);
+    const tree = s.layout === 'tree';
+    // 连线
+    s.edges.forEach(([a, b, label], i) => {
+      const A = byId[a];
+      const Bn = byId[b];
+      if (!A || !Bn) return;
+      const p = DB.E.inOut(DB.seg(t, B.edges[i], B.edges[i] + .5));
+      if (p <= 0) return;
+      const hotEdge = s.focus && (b === s.focus) && t > B.focus;
+      ctx.save();
+      DB.ink(ctx, 'main', hotEdge ? DB.C.bpRed : DB.C.bpLine);
+      ctx.lineWidth = 2;
+      let pts;
+      if (tree && A.y < Bn.y - 2) {
+        const my = (A.y + bh / 2 + Bn.y - bh / 2) / 2;
+        pts = [{ x: A.x, y: A.y + bh / 2 + 4 }, { x: A.x, y: my }, { x: Bn.x, y: my }, { x: Bn.x, y: Bn.y - bh / 2 - 6 }];
+      } else {
+        const p1 = rectEdge(A, bw, bh, Bn.x, Bn.y);
+        const p2 = rectEdge(Bn, bw, bh, A.x, A.y);
+        pts = [p1, p2];
+      }
+      const tip = DB.poly(ctx, pts, p);
+      if (p >= 1) {
+        const l = pts[pts.length - 1];
+        const m = pts[pts.length - 2];
+        DB.arrowHead(ctx, l.x, l.y, Math.atan2(l.y - m.y, l.x - m.x), u * 1.6);
+      }
+      if (label && p > .5) {
+        const mid = tree && pts.length === 4 ? { x: (pts[1].x + pts[2].x) / 2 || pts[2].x, y: pts[1].y } : { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+        if (tree && pts.length === 4) mid.x = pts[2].x, mid.y = (pts[2].y + pts[3].y) / 2;
+        ctx.globalAlpha = DB.seg(p, .5, 1);
+        ctx.font = DB.font('tech', u * 1.75, 400);
+        const w = ctx.measureText(label).width + u * 1.6;
+        ctx.fillStyle = DB.C.bp;
+        ctx.fillRect(mid.x - w / 2, mid.y - u * 1.5, w, u * 3);
+        ctx.fillStyle = hotEdge ? DB.C.bpRed : DB.C.bpLine;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, mid.x, mid.y + 1);
+      }
+      ctx.restore();
+    });
+    // 节点
+    nodes.forEach((nd, i) => {
+      const p = DB.seg(t, B.nodes[i], B.nodes[i] + .55);
+      if (p <= 0) return;
+      const hot = s.focus === nd.id && t > B.focus;
+      const color = hot ? DB.C.bpRed : DB.C.bpLine;
+      ctx.save();
+      ctx.fillStyle = DB.C.bp;
+      ctx.globalAlpha = DB.seg(p, 0, .3) * .92;
+      ctx.fillRect(nd.x - bw / 2, nd.y - bh / 2, bw, bh);
+      ctx.globalAlpha = 1;
+      DB.techBox(ctx, nd.x - bw / 2, nd.y - bh / 2, bw, bh, p, color);
+      if (hot) {
+        const hp = DB.E.out(DB.seg(t, B.focus, B.focus + .5));
+        DB.ink(ctx, 'thin', DB.C.bpRed);
+        ctx.setLineDash([8, 6]);
+        ctx.lineDashOffset = -t * 30;
+        ctx.globalAlpha = hp;
+        const g = u * 1.4 * hp;
+        ctx.strokeRect(nd.x - bw / 2 - g, nd.y - bh / 2 - g, bw + g * 2, bh + g * 2);
+        ctx.setLineDash([]);
+      }
+      ctx.globalAlpha = DB.seg(p, .45, 1);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const L = DB.Text.layout(ctx, nd.label, { kind: 'tech', weight: 700, size: u * 3.1, maxW: bw * .88, maxLines: 1, min: u * 2.2 });
+      ctx.textBaseline = 'alphabetic';
+      DB.Text.draw(ctx, L, { kind: 'tech', weight: 700, x: nd.x, y: nd.y + (nd.sub ? -u * .2 : L.size * .36), align: 'center', color, alpha: ctx.globalAlpha });
+      if (nd.sub) {
+        const LS = DB.Text.layout(ctx, nd.sub, { kind: 'tech', size: u * 1.8, maxW: bw * .88, maxLines: 1, min: u * 1.4 });
+        DB.Text.draw(ctx, LS, { kind: 'tech', x: nd.x, y: nd.y + u * 3.2, align: 'center', color: hot ? DB.C.bpRed : DB.C.bpDim, alpha: ctx.globalAlpha });
+      }
+      ctx.fillStyle = DB.C.bpDim;
+      ctx.font = DB.font('tech', u * 1.3, 400);
+      ctx.textAlign = 'left';
+      ctx.fillText(String.fromCharCode(65 + i), nd.x - bw / 2 + u * .8, nd.y - bh / 2 + u * 1.9);
+      ctx.restore();
+    });
+    if (s.note) {
+      const fnode = byId[s.focus] || nodes[nodes.length - 1];
+      const L = DB.Text.layout(ctx, s.note, { kind: 'hand', size: u * 4, maxW: F.P ? F.bp.w * .8 : u * 46, maxLines: 2, lineH: 1.2 });
+      const below = fnode.y + bh / 2 + u * 6.5 + DB.Text.height(L) < F.bp.y + F.bp.h + u * 6;
+      let x = DB.clamp(fnode.x, F.bp.x + L.lines[0].width / 2, F.bp.x + F.bp.w - L.lines[0].width / 2);
+      const y = below ? fnode.y + bh / 2 + u * 6 : fnode.y - bh / 2 - u * 3 - DB.Text.height(L) + L.size;
+      DB.bpNote(ctx, F, L, x, y, t, B.note, 'center');
+    }
+  },
+};
+
+// ───── 路线图：程序生成街区 + 红色虚线路线 ─────────────────
+const mapModel = (s, F) => DB.cached('map' + JSON.stringify([s.stops.length, s.seed, F.W, F.H]), () => {
+  const r = DB.rng((s.seed ?? 7) + 1);
+  const box = { x: F.bp.x, y: F.bp.y + F.u * 1, w: F.bp.w, h: F.bp.h - F.u * 1 };
+  const nV = F.P ? 6 : 9;
+  const nH = F.P ? 9 : 6;
+  const xs = [...Array(nV)].map((_, i) => box.x + box.w * (i + .5) / nV + (r() - .5) * box.w / nV * .45);
+  const ys = [...Array(nH)].map((_, i) => box.y + box.h * (i + .5) / nH + (r() - .5) * box.h / nH * .45);
+  const n = s.stops.length;
+  const stops = [];
+  for (let k = 0; k < n; k++) {
+    const main = 1 + Math.round(k * ((F.P ? nH : nV) - 3) / Math.max(1, n - 1));
+    let cross;
+    do cross = 1 + Math.floor(r() * ((F.P ? nV : nH) - 2));
+    while (stops.length && cross === (F.P ? stops[k - 1].c : stops[k - 1].r));
+    stops.push(F.P ? { r: main, c: cross } : { c: main, r: cross });
+  }
+  const pt = st => ({ x: xs[st.c], y: ys[st.r] });
+  const legs = [];
+  for (let k = 0; k < n - 1; k++) {
+    const a = stops[k];
+    const b = stops[k + 1];
+    const mid = F.P ? { x: xs[a.c], y: ys[b.r] } : { x: xs[b.c], y: ys[a.r] };
+    legs.push([pt(a), mid, pt(b)]);
+  }
+  const riverY = box.y + box.h * (F.P ? .62 : .7) + (r() - .5) * box.h * .08;
+  const river = [...Array(25)].map((_, i) => ({ x: box.x + box.w * i / 24, y: riverY + Math.sin(i / 24 * Math.PI * 2 * 1.2 + r()) * box.h * .035 }));
+  const blocks = [];
+  for (let i = 0; i < nV - 1; i++) for (let j = 0; j < nH - 1; j++) if (r() < .32) blocks.push([i, j, r() < .2 ? 'park' : 'hatch']);
+  return { box, xs, ys, stops: stops.map(pt), legs, river, blocks, avenue: [Math.floor(nV / 2), Math.floor(nH / 3)] };
+});
+DB.Shots.map = {
+  world: 'blueprint',
+  plan: s => {
+    const B = { streets: .45, stops: 1.6 };
+    B.legs = [];
+    let at = 2.2 + s.stops.length * .12;
+    for (let i = 0; i < s.stops.length - 1; i++) {
+      B.legs.push(at);
+      at += .85;
+    }
+    B.arrive = at;
+    B.labels = s.stops.map((_, i) => (i === 0 ? B.stops + .3 : B.legs[i - 1] + .7));
+    B.note = at + .5;
+    return DB.finish(B, s, B.note + noteTime(s));
+  },
+  draw: (ctx, t, s, F, B, S) => {
+    bpFoot(ctx, t, s, F, B, S);
+    const u = F.u;
+    const M = mapModel(s, F);
+    const { box, xs, ys } = M;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(box.x, box.y, box.w, box.h);
+    ctx.clip();
+    // 河
+    const rp = DB.seg(t, B.streets + .2, B.streets + 1);
+    if (rp > 0) {
+      ctx.globalAlpha = rp;
+      const half = u * 2.6;
+      ctx.fillStyle = 'rgba(10,30,60,.55)';
+      ctx.beginPath();
+      M.river.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y - half) : ctx.moveTo(q.x, q.y - half)));
+      [...M.river].reverse().forEach(q => ctx.lineTo(q.x, q.y + half));
+      ctx.fill();
+      DB.ink(ctx, 'thin');
+      for (const off of [-half, half]) DB.poly(ctx, M.river.map(q => ({ x: q.x, y: q.y + off })), DB.E.inOut(rp));
+      ctx.lineWidth = 1;
+      for (let i = 0; i < M.river.length - 1; i += 1) {
+        const q = M.river[i];
+        ctx.beginPath();
+        ctx.moveTo(q.x + u, q.y - u * .6);
+        ctx.lineTo(q.x + u * 3, q.y + u * .6);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    // 街区阴影线
+    const bp = DB.seg(t, B.streets + .5, B.streets + 1.3);
+    if (bp > 0) {
+      ctx.globalAlpha = bp * .7;
+      M.blocks.forEach(([i, j, kind]) => {
+        const x0 = xs[i] + u * 1.4;
+        const y0 = ys[j] + u * 1.4;
+        const w = xs[i + 1] - xs[i] - u * 2.8;
+        const h = ys[j + 1] - ys[j] - u * 2.8;
+        if (w < 4 || h < 4) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x0, y0, w, h);
+        ctx.clip();
+        DB.ink(ctx, 'thin');
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = DB.C.bpFaint;
+        if (kind === 'park') {
+          ctx.strokeStyle = DB.C.bpDim;
+          for (let a = 0; a < 6; a++) {
+            ctx.beginPath();
+            ctx.arc(x0 + w * (.2 + .3 * (a % 3)), y0 + h * (a < 3 ? .32 : .7), u * .9, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        } else {
+          for (let d = -h; d < w; d += u * 1.3) {
+            ctx.beginPath();
+            ctx.moveTo(x0 + d, y0 + h);
+            ctx.lineTo(x0 + d + h, y0);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      });
+      ctx.globalAlpha = 1;
+    }
+    // 街道
+    xs.forEach((x, i) => {
+      DB.ink(ctx, i === M.avenue[0] ? 'bold' : 'thin', i === M.avenue[0] ? DB.C.bpLine : DB.C.bpDim);
+      DB.poly(ctx, [{ x, y: box.y }, { x, y: box.y + box.h }], DB.E.inOut(DB.seg(t, B.streets + i * .05, B.streets + .6 + i * .05)));
+    });
+    ys.forEach((y, j) => {
+      DB.ink(ctx, j === M.avenue[1] ? 'bold' : 'thin', j === M.avenue[1] ? DB.C.bpLine : DB.C.bpDim);
+      DB.poly(ctx, [{ x: box.x, y }, { x: box.x + box.w, y }], DB.E.inOut(DB.seg(t, B.streets + .2 + j * .05, B.streets + .8 + j * .05)));
+    });
+    ctx.restore();
+    DB.ink(ctx, 'thin');
+    DB.poly(ctx, DB.rectPts(box.x, box.y, box.w, box.h), DB.E.inOut(DB.seg(t, B.streets, B.streets + .8)));
+    // 指北针、比例尺
+    const ap = DB.seg(t, B.streets + .6, B.streets + 1.2);
+    if (ap > 0) {
+      ctx.save();
+      ctx.globalAlpha = ap;
+      const nx = box.x + box.w - u * 5;
+      const ny = box.y + u * 6;
+      DB.ink(ctx, 'thin');
+      ctx.fillStyle = DB.C.bp;
+      ctx.beginPath();
+      ctx.arc(nx, ny, u * 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = DB.C.bpLine;
+      ctx.beginPath();
+      ctx.moveTo(nx, ny - u * 2.6);
+      ctx.lineTo(nx + u * 1.1, ny + u * 1.5);
+      ctx.lineTo(nx, ny + u * .7);
+      ctx.lineTo(nx - u * 1.1, ny + u * 1.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.font = DB.font('tech', u * 1.7, 700);
+      ctx.textAlign = 'center';
+      ctx.fillText('N', nx, ny - u * 3.8);
+      const sx = box.x + u * 3;
+      const sy = box.y + box.h - u * 3;
+      ctx.fillStyle = DB.C.bp;
+      ctx.fillRect(sx - u, sy - u * 3.4, u * 22, u * 4.6);
+      ctx.fillStyle = DB.C.bpLine;
+      ctx.fillRect(sx, sy, u * 8, u * .7);
+      ctx.strokeRect(sx + u * 8, sy, u * 8, u * .7);
+      ctx.font = DB.font('tech', u * 1.4, 400);
+      ctx.textAlign = 'left';
+      ctx.fillText('0', sx - u * .3, sy - u * 1);
+      ctx.fillText('200', sx + u * 7, sy - u * 1);
+      ctx.fillText('400 M', sx + u * 15, sy - u * 1);
+      ctx.restore();
+    }
+    // 路线
+    let tip = null;
+    M.legs.forEach((leg, i) => {
+      const p = DB.E.inOut(DB.seg(t, B.legs[i], B.legs[i] + .75));
+      if (p <= 0) return;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(15,42,77,.9)';
+      ctx.lineWidth = 9;
+      ctx.lineCap = 'round';
+      DB.poly(ctx, leg, p);
+      ctx.strokeStyle = DB.C.bpRed;
+      ctx.lineWidth = 4;
+      ctx.setLineDash([16, 9]);
+      ctx.lineDashOffset = -t * 40;
+      const tp = DB.poly(ctx, leg, p);
+      ctx.restore();
+      if (p < 1) tip = tp;
+    });
+    // 站点
+    M.stops.forEach((q, i) => {
+      const p = DB.seg(t, B.stops + i * .12, B.stops + i * .12 + .3);
+      if (p <= 0) return;
+      const last = i === M.stops.length - 1;
+      const arrived = last && t > B.arrive;
+      ctx.save();
+      ctx.fillStyle = DB.C.bpDeep;
+      ctx.strokeStyle = arrived ? DB.C.bpRed : DB.C.bpLine;
+      ctx.lineWidth = 3;
+      const rr = u * 2 * DB.E.back(p);
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, rr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = arrived ? DB.C.bpRed : DB.C.bpLine;
+      ctx.font = DB.font('tech', u * 2, 700);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1), q.x, q.y + 1);
+      if (arrived) {
+        for (let k = 0; k < 2; k++) {
+          const ph = ((t - B.arrive) * .9 + k * .5) % 1;
+          ctx.globalAlpha = 1 - ph;
+          ctx.beginPath();
+          ctx.arc(q.x, q.y, u * (2.5 + ph * 5), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+      // 标签
+      const lp = DB.seg(t, B.labels[i], B.labels[i] + .4);
+      if (lp > 0) {
+        const st = s.stops[i];
+        ctx.save();
+        ctx.globalAlpha = lp;
+        ctx.font = DB.font('tech', u * 2.4, 700);
+        const w1 = ctx.measureText(st.label).width;
+        ctx.font = DB.font('tech', u * 1.7, 400);
+        const w2 = st.note ? ctx.measureText(st.note).width : 0;
+        const bw = Math.max(w1, w2) + u * 2.4;
+        const bh = st.note ? u * 6.6 : u * 4;
+        const right = q.x + u * 4 + bw < box.x + box.w - u * 2;
+        const lx = right ? q.x + u * 3.5 : q.x - u * 3.5 - bw;
+        const ly = q.y - u * 3 - bh;
+        ctx.fillStyle = 'rgba(15,42,77,.92)';
+        ctx.fillRect(lx, ly, bw, bh);
+        DB.ink(ctx, 'thin', arrived ? DB.C.bpRed : DB.C.bpLine);
+        ctx.strokeRect(lx, ly, bw, bh);
+        ctx.beginPath();
+        ctx.moveTo(right ? lx : lx + bw, ly + bh);
+        ctx.lineTo(q.x + (right ? u * 1.4 : -u * 1.4), q.y - u * 1.4);
+        ctx.stroke();
+        ctx.fillStyle = arrived ? DB.C.bpRed : DB.C.bpLine;
+        ctx.font = DB.font('tech', u * 2.4, 700);
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(st.label, lx + u * 1.2, ly + u * 2.9);
+        if (st.note) {
+          ctx.font = DB.font('tech', u * 1.7, 400);
+          ctx.fillStyle = DB.C.bpDim;
+          ctx.fillText(st.note, lx + u * 1.2, ly + u * 5.5);
+        }
+        ctx.restore();
+      }
+    });
+    if (tip) {
+      ctx.save();
+      ctx.fillStyle = DB.C.bpRed;
+      ctx.strokeStyle = DB.C.bpLine;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, u * 1.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    headNote(ctx, t, s, F, B);
+  },
+};
+
+// ───── 装置剖面：rotor 转子组 / radio 发报机 ───────────────
+const DEVICES = {
+  rotor: (ctx, D, t, B, u) => {
+    const n = 3;
+    const ry = D.h * .4;
+    const rx = ry * .3;
+    const thick = D.w * .05;
+    const gap = D.w * .22;
+    const x0 = D.x + D.w * .2;
+    const cy = D.y + D.h * .52;
+    const draw = (k, delay) => DB.E.inOut(DB.seg(t, B.draw + delay, B.draw + delay + .9));
+    DB.ink(ctx, 'center');
+    DB.poly(ctx, [{ x: D.x, y: cy }, { x: D.x + D.w, y: cy }], draw(0, 0));
+    const spin = Math.max(0, t - B.spin);
+    const anchors = [];
+    for (let i = 0; i < n; i++) {
+      const x = x0 + i * gap;
+      const p = draw(i, .2 + i * .25);
+      // 背面椭圆（虚线）、侧边、正面
+      DB.ink(ctx, 'hidden');
+      DB.arcP(ctx, x + thick, cy, 1, 0, 0, 0);
+      ctx.save();
+      ctx.translate(x + thick, cy);
+      ctx.scale(rx / ry, 1);
+      DB.arcP(ctx, 0, 0, ry, -Math.PI / 2, Math.PI / 2, p);
+      ctx.restore();
+      DB.ink(ctx, 'main');
+      DB.poly(ctx, [{ x, y: cy - ry }, { x: x + thick, y: cy - ry }], p);
+      DB.poly(ctx, [{ x, y: cy + ry }, { x: x + thick, y: cy + ry }], p);
+      ctx.save();
+      ctx.translate(x, cy);
+      ctx.scale(rx / ry, 1);
+      DB.ink(ctx, 'main');
+      ctx.lineWidth = DB.LW.main * ry / rx * .5;
+      DB.arcP(ctx, 0, 0, ry, -Math.PI / 2, Math.PI * 1.5, p);
+      ctx.lineWidth = DB.LW.thin * ry / rx * .5;
+      DB.ink(ctx, 'thin');
+      ctx.lineWidth = 1.4 * ry / rx * .5;
+      DB.arcP(ctx, 0, 0, ry * .82, -Math.PI / 2, Math.PI * 1.5, p);
+      DB.arcP(ctx, 0, 0, ry * .2, -Math.PI / 2, Math.PI * 1.5, p);
+      ctx.restore();
+      // 齿与触点（转动）
+      if (p >= 1) {
+        const ph = spin * (i === 0 ? 1.4 : i === 1 ? .5 : .2);
+        ctx.save();
+        DB.ink(ctx, 'thin');
+        for (let k = 0; k < 26; k++) {
+          const a = k / 26 * Math.PI * 2 + ph;
+          const cs = Math.cos(a);
+          if (cs < -.1) continue;
+          const yy = Math.sin(a);
+          ctx.globalAlpha = .4 + .6 * cs;
+          ctx.beginPath();
+          ctx.moveTo(x - cs * rx * .82, cy + yy * ry * .82);
+          ctx.lineTo(x - cs * rx * 1, cy + yy * ry * 1);
+          ctx.stroke();
+          if (k % 2 === 0) {
+            ctx.beginPath();
+            ctx.arc(x - cs * rx * .55, cy + yy * ry * .55, u * .45, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+      anchors.push({ x: x - rx * .7, y: cy - ry * .72 });
+    }
+    // 轴
+    DB.ink(ctx, 'main');
+    const ap = draw(0, .9);
+    for (let i = 0; i <= n; i++) {
+      const a = i === 0 ? D.x + D.w * .04 : x0 + (i - 1) * gap + thick;
+      const b = i === n ? D.x + D.w * .96 : x0 + i * gap - rx * .2;
+      if (b <= a) continue;
+      DB.poly(ctx, [{ x: a, y: cy - ry * .12 }, { x: b, y: cy - ry * .12 }], ap);
+      DB.poly(ctx, [{ x: a, y: cy + ry * .12 }, { x: b, y: cy + ry * .12 }], ap);
+    }
+    // 尺寸
+    const dp = DB.seg(t, B.dims, B.dims + .8);
+    DB.dim(ctx, x0, cy - ry, x0, cy + ry, -rx - u * 7, 'Ø 108', dp, u);
+    DB.dim(ctx, x0, cy + ry, x0 + gap, cy + ry, u * 5, '42', dp, u);
+    DB.dim(ctx, x0 + gap, cy + ry, x0 + gap * 2, cy + ry, u * 5, '42', dp, u);
+    const top = cy - ry - u * 7;
+    return [
+      { x: x0 - rx * .5, y: cy - ry * .86, bx: x0 - rx - u * 4, by: top },
+      { x: x0 + gap, y: cy - ry, bx: x0 + gap, by: top },
+      { x: x0 + gap * 2 - rx * .5, y: cy - ry * .86, bx: x0 + gap * 2 + rx + u * 4, by: top },
+      { x: D.x + D.w * .93, y: cy - ry * .12, bx: D.x + D.w * .93 + u * 3, by: cy - ry * .5 },
+    ];
+  },
+  radio: (ctx, D, t, B, u) => {
+    const w = D.w * .7;
+    const h = D.h * .62;
+    const x = D.x + D.w * .06;
+    const y = D.y + D.h * .3;
+    const p = DB.E.inOut(DB.seg(t, B.draw, B.draw + 1.1));
+    const p2 = DB.E.inOut(DB.seg(t, B.draw + .6, B.draw + 1.6));
+    const spin = Math.max(0, t - B.spin);
+    DB.ink(ctx, 'main');
+    DB.poly(ctx, DB.rectPts(x, y, w, h), p);
+    DB.ink(ctx, 'thin');
+    DB.poly(ctx, DB.rectPts(x + u * 2, y + u * 2, w - u * 4, h - u * 4), p2);
+    // 提手
+    DB.ink(ctx, 'main');
+    DB.poly(ctx, [{ x: x + w * .35, y }, { x: x + w * .35, y: y - u * 4 }, { x: x + w * .65, y: y - u * 4 }, { x: x + w * .65, y }], p2);
+    // 频率刻度带
+    const fx = x + w * .08;
+    const fy = y + h * .14;
+    const fw = w * .84;
+    const fh = h * .14;
+    DB.poly(ctx, DB.rectPts(fx, fy, fw, fh), p2);
+    if (p2 >= 1) {
+      ctx.save();
+      ctx.font = DB.font('tech', u * 1.4, 400);
+      ctx.textAlign = 'center';
+      DB.ink(ctx, 'thin');
+      for (let k = 0; k <= 20; k++) {
+        const xx = fx + fw * (k + .5) / 21;
+        ctx.beginPath();
+        ctx.moveTo(xx, fy + fh);
+        ctx.lineTo(xx, fy + fh - (k % 5 ? u * 1 : u * 2));
+        ctx.stroke();
+        if (k % 5 === 0) ctx.fillText(String(3 + k / 5), xx, fy + u * 2.2);
+      }
+      const mx = fx + fw * (.3 + .25 * Math.sin(spin * .7));
+      DB.ink(ctx, 'main', DB.C.bpRed);
+      ctx.beginPath();
+      ctx.moveTo(mx, fy + u * .5);
+      ctx.lineTo(mx, fy + fh - u * .5);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // 调谐旋钮
+    const dx = x + w * .28;
+    const dy = y + h * .6;
+    const dr = h * .2;
+    DB.ink(ctx, 'main');
+    DB.arcP(ctx, dx, dy, dr, -Math.PI / 2, Math.PI * 1.5, p2);
+    DB.ink(ctx, 'thin');
+    DB.arcP(ctx, dx, dy, dr * .62, -Math.PI / 2, Math.PI * 1.5, p2);
+    if (p2 >= 1) {
+      ctx.save();
+      DB.ink(ctx, 'thin');
+      for (let k = 0; k < 36; k++) {
+        const a = k / 36 * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(dx + Math.cos(a) * dr, dy + Math.sin(a) * dr);
+        ctx.lineTo(dx + Math.cos(a) * dr * (k % 3 ? .93 : .86), dy + Math.sin(a) * dr * (k % 3 ? .93 : .86));
+        ctx.stroke();
+      }
+      const a = -Math.PI / 2 + Math.sin(spin * .7) * 1.6;
+      DB.ink(ctx, 'main');
+      ctx.beginPath();
+      ctx.moveTo(dx, dy);
+      ctx.lineTo(dx + Math.cos(a) * dr * .6, dy + Math.sin(a) * dr * .6);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // 电表
+    const mx = x + w * .7;
+    const my = y + h * .72;
+    const mr = h * .22;
+    DB.ink(ctx, 'main');
+    DB.arcP(ctx, mx, my, mr, Math.PI * 1.15, Math.PI * 1.85, p2);
+    DB.poly(ctx, [{ x: mx - mr * 1.05, y: my + u }, { x: mx + mr * 1.05, y: my + u }], p2);
+    if (p2 >= 1) {
+      ctx.save();
+      DB.ink(ctx, 'thin');
+      for (let k = 0; k <= 10; k++) {
+        const a = Math.PI * (1.15 + .7 * k / 10);
+        ctx.beginPath();
+        ctx.moveTo(mx + Math.cos(a) * mr, my + Math.sin(a) * mr);
+        ctx.lineTo(mx + Math.cos(a) * mr * .88, my + Math.sin(a) * mr * .88);
+        ctx.stroke();
+      }
+      const a = Math.PI * (1.5 + .28 * Math.sin(spin * 3.1) * Math.sin(spin * 1.3));
+      DB.ink(ctx, 'main', DB.C.bpRed);
+      ctx.beginPath();
+      ctx.moveTo(mx, my);
+      ctx.lineTo(mx + Math.cos(a) * mr * .92, my + Math.sin(a) * mr * .92);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // 电键（机外右侧）+ 电缆
+    const kx = x + w + D.w * .08;
+    const ky = y + h * .86;
+    DB.ink(ctx, 'main');
+    const press = Math.max(0, Math.sin(spin * 9)) > .6 && spin > 0 ? u * .8 : 0;
+    DB.poly(ctx, DB.rectPts(kx, ky, D.w * .16, u * 2.6), p2);
+    DB.poly(ctx, [{ x: kx + u * 1.5, y: ky - u * 1.4 + press * .3 }, { x: kx + D.w * .14, y: ky - u * 3.2 + press }], p2);
+    DB.arcP(ctx, kx + D.w * .14, ky - u * 3.6 + press, u * 1.3, 0, Math.PI * 2, p2);
+    DB.ink(ctx, 'thin');
+    const cable = [];
+    for (let k = 0; k <= 16; k++) {
+      const q = k / 16;
+      cable.push({ x: DB.lerp(x + w, kx + u * 2, q), y: y + h * .86 + Math.sin(q * Math.PI) * u * 5 + u });
+    }
+    DB.poly(ctx, cable, p2);
+    // 天线 + 线圈
+    const axp = x + w * .9;
+    const ant = [{ x: axp, y }, { x: axp, y: y - D.h * .08 }];
+    for (let k = 0; k < 8; k++) ant.push({ x: axp + (k % 2 ? u * 1.6 : -u * 1.6), y: y - D.h * .08 - u * (k + 1) * 1.1 });
+    ant.push({ x: axp, y: y - D.h * .08 - u * 10 }, { x: axp, y: D.y + D.h * .02 });
+    DB.ink(ctx, 'main');
+    DB.poly(ctx, ant, p2);
+    if (p2 >= 1) {
+      ctx.save();
+      DB.ink(ctx, 'thin');
+      for (let k = 0; k < 3; k++) {
+        const ph = ((spin * .8 + k / 3) % 1);
+        ctx.globalAlpha = 1 - ph;
+        ctx.beginPath();
+        ctx.arc(axp, D.y + D.h * .02, u * (1.5 + ph * 7), -Math.PI * .85, -Math.PI * .15);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    // 小旋钮
+    for (let k = 0; k < 3; k++) {
+      DB.ink(ctx, 'thin');
+      DB.arcP(ctx, x + w * (.5 + k * .0) , y + h * (.48 + k * .14), u * 1.5, 0, Math.PI * 2, p2);
+    }
+    // 尺寸
+    const dp = DB.seg(t, B.dims, B.dims + .8);
+    DB.dim(ctx, x, y + h, x + w, y + h, u * 4.5, '420', dp, u);
+    DB.dim(ctx, x, y, x, y + h, -u * 4.5, '260', dp, u);
+    return [
+      { x: dx - dr * .72, y: dy + dr * .72, bx: x - u * 5, by: y + h + u * 2 },
+      { x: mx + mr * .6, y: my - mr * .5, bx: x + w + u * 5, by: y + h * .45 },
+      { x: kx + D.w * .14, y: ky - u * 3.6, bx: kx + D.w * .14 + u * 6, by: ky - u * 10 },
+      { x: axp + u * 1.6, y: y - D.h * .08 - u * 4, bx: axp + u * 9, by: y - D.h * .08 - u * 4 },
+    ];
+  },
+};
+DB.Shots.device = {
+  world: 'blueprint',
+  plan: s => {
+    const B = { draw: .45, dims: 1.9, spin: 1.9 };
+    B.labels = (s.labels || []).map((_, i) => 2.3 + i * .5);
+    const at = 2.3 + (s.labels || []).length * .5 + .4;
+    B.note = at;
+    return DB.finish(B, s, at + noteTime(s));
+  },
+  draw: (ctx, t, s, F, B, S) => {
+    bpFoot(ctx, t, s, F, B, S);
+    const u = F.u;
+    const D = F.P
+      ? { x: F.bp.x + u * 6, y: F.bp.y + u * 1, w: F.bp.w - u * 8, h: F.bp.h * .5 }
+      : { x: F.bp.x + u * 8, y: F.bp.y + u * 1, w: F.bp.w * .56, h: F.bp.h - u * 4 };
+    ctx.save();
+    const anchors = DEVICES[s.kind](ctx, D, t, B, u);
+    ctx.restore();
+    const labels = s.labels || [];
+    // 零件编号气泡 + 明细栏（工程图纸的标准做法，避免长引线横穿图形）
+    const T = F.P
+      ? { x: F.bp.x, y: D.y + D.h + u * 6, w: F.bp.w }
+      : { x: D.x + D.w + u * 12, y: F.bp.y + u * 4, w: F.bp.x + F.bp.w - (D.x + D.w + u * 12) };
+    const rh = F.P ? u * 5 : u * 5.6;
+    const tp = DB.seg(t, B.labels[0] - .5, B.labels[0]);
+    if (labels.length && tp > 0) {
+      ctx.save();
+      DB.ink(ctx, 'main');
+      DB.poly(ctx, DB.rectPts(T.x, T.y, T.w, rh * (labels.length + 1)), DB.E.inOut(tp));
+      ctx.globalAlpha = tp;
+      DB.ink(ctx, 'thin');
+      for (let k = 1; k <= labels.length; k++) {
+        ctx.beginPath();
+        ctx.moveTo(T.x, T.y + rh * k);
+        ctx.lineTo(T.x + T.w, T.y + rh * k);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(T.x + u * 9, T.y);
+      ctx.lineTo(T.x + u * 9, T.y + rh * (labels.length + 1));
+      ctx.stroke();
+      ctx.font = DB.font('tech', u * 1.7, 400);
+      ctx.fillStyle = DB.C.bpDim;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'center';
+      ctx.fillText('序号', T.x + u * 4.5, T.y + rh / 2);
+      ctx.textAlign = 'left';
+      ctx.fillText('名称 PART', T.x + u * 11, T.y + rh / 2);
+      ctx.restore();
+    }
+    labels.forEach((label, i) => {
+      const a = anchors[i];
+      const p = DB.seg(t, B.labels[i], B.labels[i] + .6);
+      if (p <= 0) return;
+      ctx.save();
+      DB.ink(ctx, 'thin', DB.C.bpLine);
+      ctx.lineWidth = 1.6;
+      const br = u * 1.9;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, u * .45, 0, Math.PI * 2);
+      ctx.fill();
+      const ang = Math.atan2(a.by - a.y, a.bx - a.x);
+      const end = { x: a.bx - Math.cos(ang) * br, y: a.by - Math.sin(ang) * br };
+      DB.poly(ctx, [a, end], DB.E.inOut(DB.seg(p, 0, .5)));
+      const q = DB.E.back(DB.seg(p, .4, 1));
+      if (q > 0) {
+        ctx.fillStyle = DB.C.bp;
+        ctx.beginPath();
+        ctx.arc(a.bx, a.by, br * q, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = DB.C.bpLine;
+        ctx.font = DB.font('tech', u * 2.1, 700);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.globalAlpha = DB.clamp(q);
+        ctx.fillText(String(i + 1), a.bx, a.by + 1);
+        // 明细栏行
+        const ry = T.y + rh * (i + 1.5);
+        ctx.fillText(String(i + 1), T.x + u * 4.5, ry + 1);
+        ctx.textAlign = 'left';
+        ctx.font = DB.font('tech', u * 2.6, 700);
+        ctx.fillText(label, T.x + u * 11, ry + 1);
+      }
+      ctx.restore();
+    });
+    if (s.note) {
+      const L = DB.Text.layout(ctx, s.note, { kind: 'hand', size: u * 4.4, maxW: T.w, maxLines: 2, lineH: 1.2 });
+      const x = T.x;
+      const y = T.y + rh * (labels.length + 1) + u * 6;
+      DB.bpNote(ctx, F, L, x, y, t, B.note);
+    }
+  },
+};
+
+
+// 密档蓝图 · 导演：画幅、时间线、镜头推移、盖章抖动、转场（同面翻页 / 跨面扫描）、纸条字幕、颗粒。
+// Codex 不改这里。
+
+DB.FPS = 30;
+DB.TR = { page: .6, scan: .75, fade: .5 };
+
+DB.frame = format => {
+  const P = format === '9:16';
+  const W = P ? 1080 : 1920;
+  const H = P ? 1920 : 1080;
+  const u = Math.min(W, H) / 100;
+  // 竖屏安全区：避开短视频平台顶部标签、右侧按钮列、底部文案
+  const safe = P ? { x: W * .07, y: H * .11, w: W * .81, h: H * .6 } : { x: W * .06, y: H * .08, w: W * .88, h: H * .78 };
+  const F = { W, H, P, u, safe, cx: safe.x + safe.w / 2, cy: safe.y + safe.h / 2 };
+  F.bp = P
+    ? { x: safe.x, y: safe.y + u * 13, w: safe.w, h: safe.h - u * 13 }
+    : { x: safe.x, y: safe.y + u * 12.5, w: safe.w, h: safe.h - u * 12.5 };
+  F.sub = P ? { x: W * .475, y: H * .765, maxW: W * .8, size: u * 4 } : { x: W / 2, y: H * .935, maxW: W * .7, size: u * 3.3 };
+  return F;
+};
+
+DB.direct = story => {
+  const fmt = story.format || '16:9';
+  const F = DB.frame(fmt);
+  const cs = { no: '', level: '绝密', date: '', ...(story.case || {}) };
+  const coverTitle = (story.shots.find(s => s.type === 'cover') || {}).title;
+  let at = 0;
+  let fig = 0;
+  const timeline = story.shots.map((s, i) => {
+    const kind = DB.Shots[s.type];
+    const S = { case: cs, index: i + 1, fig: kind.world === 'blueprint' ? ++fig : 0, coverTitle, title: story.title };
+    const B = kind.plan(s, F, S);
+    const item = { s, S, B, kind, world: kind.world, from: at, dur: B.dur, name: (i + 1) + ' ' + s.type };
+    at += B.dur;
+    return item;
+  });
+  const duration = at;
+  const find = time => {
+    let i = timeline.findIndex(x => time < x.from + x.dur);
+    if (i < 0) i = timeline.length - 1;
+    return i;
+  };
+
+  const camera = (ctx, item, t) => {
+    const k = DB.E.inOut(DB.clamp(t / item.dur));
+    const s = 1 + .035 * k;
+    let sx = 0;
+    let sy = 0;
+    for (const at of item.B.shakes || []) {
+      const d = t - at;
+      if (d >= 0 && d < .28) {
+        const fall = 1 - d / .28;
+        sx += Math.sin(d * 95) * F.u * .55 * fall;
+        sy += Math.cos(d * 80) * F.u * .75 * fall;
+      }
+    }
+    ctx.translate(F.W / 2 + sx, F.H / 2 + sy);
+    ctx.scale(s, s);
+    ctx.translate(-F.W / 2, -F.H / 2);
+  };
+  const background = (ctx, world) => (world === 'blueprint' ? DB.bpBg(ctx, F.W, F.H) : DB.desk(ctx, F.W, F.H));
+  const content = (ctx, item, t) => {
+    item.kind.draw(ctx, t, item.s, F, item.B, item.S);
+    if (item.world === 'blueprint') {
+      DB.titleBlock(ctx, F, { title: item.s.title, no: (cs.no || '—') + '-' + String(item.S.fig).padStart(2, '0'), level: cs.level, date: cs.date }, t);
+    }
+  };
+  const full = (ctx, item, t) => {
+    ctx.save();
+    camera(ctx, item, t);
+    background(ctx, item.world);
+    content(ctx, item, t);
+    ctx.restore();
+  };
+
+  // 纸条字幕
+  const subtitle = (ctx, item, t) => {
+    if (!item.s.say) return;
+    const a = DB.seg(t, .3, .55) * (1 - DB.seg(t, item.dur - .2, item.dur - .02));
+    if (a <= 0) return;
+    const sub = F.sub;
+    const L = DB.Text.layout(ctx, item.s.say, { kind: 'type', size: sub.size, maxW: sub.maxW, maxLines: 2, lineH: 1.45, min: sub.size * .8 });
+    const w = Math.max(...L.lines.map(l => l.width)) + sub.size * 2.6;
+    const h = DB.Text.height(L) + sub.size * 1.3;
+    const x = sub.x - w / 2;
+    const y = sub.y - h / 2 + (1 - DB.E.out(DB.seg(t, .3, .55))) * sub.size * .6;
+    ctx.save();
+    ctx.globalAlpha = a;
+    DB.local(ctx, x, y, w, h, -.4, () => {
+      DB.sheet(ctx, w, h, { color: DB.C.card, lift: .1, seed: 77 });
+      ctx.fillStyle = DB.C.red;
+      ctx.fillRect(sub.size * .6, h / 2 - sub.size * .22, sub.size * .44, sub.size * .44);
+      L.lines.forEach((line, li) => {
+        ctx.font = DB.font('type', L.size, 400);
+        ctx.fillStyle = DB.C.ink;
+        ctx.textBaseline = 'alphabetic';
+        const lx = sub.size * 1.6 + (w - sub.size * 2.2 - line.width) / 2;
+        line.glyphs.forEach(g => {
+          ctx.fillStyle = g.red ? DB.C.red : DB.C.ink;
+          ctx.fillText(g.c, lx + g.x, sub.size * .65 + L.size * .82 + li * L.lineH);
+        });
+      });
+    });
+    ctx.restore();
+  };
+
+  const draw = (ctx, time) => {
+    const i = find(time);
+    const item = timeline[i];
+    const t = time - item.from;
+    const prev = timeline[i - 1];
+    const cross = prev && prev.world !== item.world;
+    const span = !prev ? 0 : cross ? DB.TR.scan : item.world === 'dossier' ? DB.TR.page : DB.TR.fade;
+    if (!prev || t >= span) {
+      full(ctx, item, t);
+    } else if (cross) {
+      // 扫描线转场：一道亮线扫过，后面是另一面
+      const e = DB.E.inOut(t / span);
+      const n = DB.issues.length;
+      full(ctx, prev, prev.dur);
+      DB.issues.length = n;
+      ctx.save();
+      ctx.beginPath();
+      if (F.P) ctx.rect(0, 0, F.W, F.H * e);
+      else ctx.rect(0, 0, F.W * e, F.H);
+      ctx.clip();
+      full(ctx, item, t);
+      ctx.restore();
+      ctx.save();
+      const glow = item.world === 'blueprint' ? DB.C.scan : '#fff2d6';
+      const pos = (F.P ? F.H : F.W) * e;
+      const g = F.P ? ctx.createLinearGradient(0, pos - 60, 0, pos + 12) : ctx.createLinearGradient(pos - 60, 0, pos + 12, 0);
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(.8, glow + '88');
+      g.addColorStop(.92, '#ffffff');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.globalCompositeOperation = 'screen';
+      if (F.P) ctx.fillRect(0, pos - 60, F.W, 72);
+      else ctx.fillRect(pos - 60, 0, 72, F.H);
+      ctx.restore();
+    } else {
+      // 同一面：旧内容滑走（档案）或淡出（蓝图），新内容按自己的入场动画进来
+      const e = DB.E.in(t / span);
+      ctx.save();
+      camera(ctx, item, t);
+      background(ctx, item.world);
+      ctx.save();
+      if (item.world === 'dossier') {
+        ctx.translate(-F.W * .7 * e, F.H * .05 * e);
+        ctx.globalAlpha = 1 - e * .3;
+      } else ctx.globalAlpha = 1 - DB.E.out(t / span);
+      const n = DB.issues.length;
+      content(ctx, prev, prev.dur);
+      DB.issues.length = n;
+      ctx.restore();
+      content(ctx, item, t);
+      ctx.restore();
+    }
+    subtitle(ctx, item, t);
+    DB.grain(ctx, F.W, F.H, Math.round(time * DB.FPS), item.world === 'blueprint' ? .035 : .05);
+  };
+
+  return {
+    title: story.title, width: F.W, height: F.H, duration, fps: DB.FPS, F,
+    shots: timeline.map(x => ({ from: x.from, name: x.name, dur: x.dur, world: x.world })),
+    shotAt: time => timeline[find(time)].name,
+    draw,
+  };
+};
+
+
+const STORY = {"title":"电梯请假一天","format":"9:16","case":{"no":"河岸-2栋-017","level":"物业收件","date":"2031.05.17"},"shots":[{"type":"cover","title":"电梯请假一天","subtitle":"河岸里二号楼","stamp":"收件","say":"周六早上，二号楼的电梯递来一张请假条。"},{"type":"diagram","title":"电梯平日班表","layout":"chain","nodes":[{"id":"pickup","label":"一楼","sub":"接人"},{"id":"home","label":"八楼","sub":"送人回家"},{"id":"return","label":"一楼","sub":"再接人"}],"edges":[["pickup","home","上行"],["home","return","下行"]],"say":"电梯在楼里干了18年，每天把别人送回家。"},{"type":"document","heading":"请假条","lines":["我想当一天住户。","我在一楼。傍晚六点，欢迎来敲门。"],"say":"它也想像住户一样，在家等一回客人。"},{"type":"diagram","title":"住户登记表","layout":"chain","nodes":[{"id":"given","label":"电梯","sub":"申请人"},{"id":"address","label":"门牌空白","sub":"必填项"},{"id":"result","label":"退回","sub":"待补门牌"}],"edges":[["given","address"],["address","result"]],"focus":"address","say":"物业只有出厂编号，填不上门牌。"},{"type":"evidence","items":[{"kind":"note","title":"物业退件","text":"请补填住址。设备间现无门牌。"},{"kind":"note","title":"小满的纸条","text":"我家是101室。旁边那扇门算100室。"}],"say":"隔壁的小满撕下一页作业纸，替电梯填表。"},{"type":"diagram","title":"一楼门牌","layout":"hub","nodes":[{"id":"floor","label":"一楼","sub":"二号楼"},{"id":"lift","label":"100室","sub":"电梯"},{"id":"child","label":"101室","sub":"小满"}],"edges":[["floor","lift"],["floor","child"]],"focus":"lift","say":"物业钉上了新门牌，刚好挨着小满家的那块。"},{"type":"document","heading":"一百室来客登记","lines":["18:00，小满，带一块蛋糕。","18:03，六楼顾叔，带一把折叠椅。","来访事由：**串门**。"],"say":"第一批客人进门，谁也没想起来按楼层。"},{"type":"close","line":"100室 · 有人在家","stamp":"准假","say":"次日照常上班，邻居开始跟它打招呼。"}]};
+const Scene = DB.direct(STORY);
+(() => {
+  const query = new URLSearchParams(location.search);
+  const capture = query.get('cap') === '1';
+  const get = id => document.getElementById(id);
+  const { title, width, height, duration, fps } = Scene;
+  const canvas = get('film');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const timeline = get('timeline');
+  const toggle = get('toggle');
+  let current = 0;
+  let playing = !capture && query.get('play') !== '0';
+  let last = 0;
+  let request = 0;
+  document.title = title;
+  get('title').textContent = title;
+  canvas.setAttribute('aria-label', title);
+  document.body.classList.toggle('capture', capture);
+  document.body.style.setProperty('--screen-width', 'min(1100px, calc((100vh - 120px) * ' + width / height + '))');
+  Object.assign(timeline, { min: 0, max: duration, step: .001 });
+
+  function render(time) {
+    DB.issues = [];
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.save();
+    Scene.draw(ctx, time);
+    ctx.restore();
+  }
+  function seek(time) {
+    current = Math.min(duration, Math.max(0, Number(time) || 0));
+    render(Math.min(current, duration - 1e-4));
+    timeline.value = current;
+    get('time').textContent = current.toFixed(2) + ' / ' + duration.toFixed(2) + ' 秒';
+    get('shot').textContent = Scene.shotAt(Math.min(current, duration - 1e-4));
+    return current;
+  }
+  function tick(now) {
+    if (!playing) return;
+    if (last) seek(current + (now - last) / 1000);
+    last = now;
+    if (current >= duration) setPlaying(false);
+    else request = requestAnimationFrame(tick);
+  }
+  function setPlaying(value) {
+    cancelAnimationFrame(request);
+    playing = value;
+    last = 0;
+    toggle.textContent = playing ? '暂停' : '播放';
+    if (playing) {
+      if (current >= duration) seek(0);
+      request = requestAnimationFrame(tick);
+    }
+  }
+  function step(direction) {
+    setPlaying(false);
+    seek((Math.round(current * fps) + direction) / fps);
+  }
+  toggle.onclick = () => setPlaying(!playing);
+  get('back').onclick = () => step(-1);
+  get('next').onclick = () => step(1);
+  get('fullscreen').onclick = () => canvas.requestFullscreen?.().catch(() => {});
+  timeline.oninput = () => { setPlaying(false); seek(timeline.value); };
+  window.addEventListener('keydown', event => {
+    if (event.target.closest?.('input, button')) return;
+    const action = { ' ': () => setPlaying(!playing), ArrowLeft: () => step(-1), ArrowRight: () => step(1) }[event.key];
+    if (action) { event.preventDefault(); action(); }
+  });
+
+  window.__dur = duration;
+  window.__fps = fps;
+  window.__shots = Scene.shots;
+  window.__seek = seek;
+  window.captureFrameAt = (time, type = 'png') => {
+    setPlaying(false);
+    seek(time);
+    return type === 'jpeg' ? canvas.toDataURL('image/jpeg', .94) : canvas.toDataURL('image/png');
+  };
+  // 供 check.mjs：引擎报告的问题 + 缩略灰度（判断静止）+ 红色占比
+  window.__inspect = time => {
+    setPlaying(false);
+    seek(time);
+    const thumb = document.createElement('canvas');
+    thumb.width = 64;
+    thumb.height = Math.round(64 * height / width);
+    const t = thumb.getContext('2d');
+    t.drawImage(canvas, 0, 0, thumb.width, thumb.height);
+    const px = t.getImageData(0, 0, thumb.width, thumb.height).data;
+    const gray = [];
+    let red = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      gray.push(Math.round((px[i] + px[i + 1] + px[i + 2]) / 3));
+      if (px[i] > 140 && px[i] > px[i + 1] * 1.8 && px[i] > px[i + 2] * 1.6) red++;
+    }
+    return { issues: DB.issues.slice(), gray, red: red / (px.length / 4), shot: Scene.shotAt(Math.min(time, duration - 1e-4)) };
+  };
+  window.__sheet = (times, columns) => {
+    setPlaying(false);
+    const cell = Math.min(520, 1560 / columns);
+    const ch = Math.round(cell * height / width);
+    const rows = Math.ceil(times.length / columns);
+    const sheet = document.createElement('canvas');
+    sheet.width = cell * columns;
+    sheet.height = (ch + 4) * rows;
+    const s = sheet.getContext('2d');
+    s.fillStyle = '#fff';
+    s.fillRect(0, 0, sheet.width, sheet.height);
+    times.forEach((time, i) => {
+      seek(time);
+      const x = (i % columns) * cell;
+      const y = Math.floor(i / columns) * (ch + 4);
+      s.drawImage(canvas, x + 2, y + 2, cell - 4, ch);
+      s.fillStyle = '#000000b0';
+      s.fillRect(x + 2, y + 2, 170, 22);
+      s.fillStyle = '#fff';
+      s.font = '14px sans-serif';
+      s.fillText(time.toFixed(2) + 's  ' + Scene.shotAt(Math.min(time, duration - 1e-4)), x + 7, y + 18);
+    });
+    return sheet.toDataURL('image/png');
+  };
+  seek(0);
+  setPlaying(playing);
+})();
+</script>
+</html>

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>密档蓝图</title>
+<style>
+  :root { color-scheme: dark; background: #121110; color: #ece3cc; font: 15px system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 20px; }
+  main { width: min(100%, var(--screen-width, 960px)); }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin: 0 0 10px; }
+  h1 { margin: 0; font: 700 clamp(18px, 3.4vw, 26px) "Noto Serif CJK SC", "Songti SC", SimSun, serif; letter-spacing: .12em; }
+  h1::before { content: ""; display: inline-block; width: .5em; height: .5em; margin-right: .5em; background: #b3302a; vertical-align: .1em; }
+  #shot { color: #a59c86; text-align: right; font: 13px "Courier New", monospace; }
+  canvas { display: block; width: 100%; height: auto; background: #24221d; box-shadow: 0 12px 40px #0008; }
+  canvas:fullscreen { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  button { min-height: 32px; padding: 4px 10px; background: #2a2723; color: #ece3cc; border: 1px solid #4a453c; border-radius: 3px; cursor: pointer; font: 13px system-ui, sans-serif; }
+  button:hover { background: #38342d; }
+  :focus-visible { outline: 2px solid #ece3cc; outline-offset: 2px; }
+  input { flex: 1 1 120px; min-width: 70px; accent-color: #b3302a; cursor: pointer; }
+  output { color: #c9bfa6; font: 13px "Courier New", monospace; white-space: nowrap; }
+  .capture { display: block; padding: 0; }
+  .capture main { width: max-content; }
+  .capture header, .capture nav { display: none; }
+  .capture canvas { width: auto; max-width: none; box-shadow: none; }
+</style>
+<main>
+  <header><h1 id="title"></h1><span id="shot"></span></header>
+  <canvas id="film"></canvas>
+  <nav aria-label="播放控制">
+    <button id="toggle" type="button">暂停</button>
+    <button id="back" type="button" aria-label="上一帧">−1 帧</button>
+    <button id="next" type="button" aria-label="下一帧">+1 帧</button>
+    <input id="timeline" type="range" aria-label="进度">
+    <output id="time"></output>
+    <button id="fullscreen" type="button">全屏</button>
+  </nav>
+</main>
+<script>
+window.addEventListener('error', event => { window.__error = event.message + ' (' + (event.lineno || '?') + ')'; });
+</script>
+<script>
+/*__DB_SOURCE__*/
+(() => {
+  const query = new URLSearchParams(location.search);
+  const capture = query.get('cap') === '1';
+  const get = id => document.getElementById(id);
+  const { title, width, height, duration, fps } = Scene;
+  const canvas = get('film');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const timeline = get('timeline');
+  const toggle = get('toggle');
+  let current = 0;
+  let playing = !capture && query.get('play') !== '0';
+  let last = 0;
+  let request = 0;
+  document.title = title;
+  get('title').textContent = title;
+  canvas.setAttribute('aria-label', title);
+  document.body.classList.toggle('capture', capture);
+  document.body.style.setProperty('--screen-width', 'min(1100px, calc((100vh - 120px) * ' + width / height + '))');
+  Object.assign(timeline, { min: 0, max: duration, step: .001 });
+
+  function render(time) {
+    DB.issues = [];
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.save();
+    Scene.draw(ctx, time);
+    ctx.restore();
+  }
+  function seek(time) {
+    current = Math.min(duration, Math.max(0, Number(time) || 0));
+    render(Math.min(current, duration - 1e-4));
+    timeline.value = current;
+    get('time').textContent = current.toFixed(2) + ' / ' + duration.toFixed(2) + ' 秒';
+    get('shot').textContent = Scene.shotAt(Math.min(current, duration - 1e-4));
+    return current;
+  }
+  function tick(now) {
+    if (!playing) return;
+    if (last) seek(current + (now - last) / 1000);
+    last = now;
+    if (current >= duration) setPlaying(false);
+    else request = requestAnimationFrame(tick);
+  }
+  function setPlaying(value) {
+    cancelAnimationFrame(request);
+    playing = value;
+    last = 0;
+    toggle.textContent = playing ? '暂停' : '播放';
+    if (playing) {
+      if (current >= duration) seek(0);
+      request = requestAnimationFrame(tick);
+    }
+  }
+  function step(direction) {
+    setPlaying(false);
+    seek((Math.round(current * fps) + direction) / fps);
+  }
+  toggle.onclick = () => setPlaying(!playing);
+  get('back').onclick = () => step(-1);
+  get('next').onclick = () => step(1);
+  get('fullscreen').onclick = () => canvas.requestFullscreen?.().catch(() => {});
+  timeline.oninput = () => { setPlaying(false); seek(timeline.value); };
+  window.addEventListener('keydown', event => {
+    if (event.target.closest?.('input, button')) return;
+    const action = { ' ': () => setPlaying(!playing), ArrowLeft: () => step(-1), ArrowRight: () => step(1) }[event.key];
+    if (action) { event.preventDefault(); action(); }
+  });
+
+  window.__dur = duration;
+  window.__fps = fps;
+  window.__shots = Scene.shots;
+  window.__seek = seek;
+  window.captureFrameAt = (time, type = 'png') => {
+    setPlaying(false);
+    seek(time);
+    return type === 'jpeg' ? canvas.toDataURL('image/jpeg', .94) : canvas.toDataURL('image/png');
+  };
+  // 供 check.mjs：引擎报告的问题 + 缩略灰度（判断静止）+ 红色占比
+  window.__inspect = time => {
+    setPlaying(false);
+    seek(time);
+    const thumb = document.createElement('canvas');
+    thumb.width = 64;
+    thumb.height = Math.round(64 * height / width);
+    const t = thumb.getContext('2d');
+    t.drawImage(canvas, 0, 0, thumb.width, thumb.height);
+    const px = t.getImageData(0, 0, thumb.width, thumb.height).data;
+    const gray = [];
+    let red = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      gray.push(Math.round((px[i] + px[i + 1] + px[i + 2]) / 3));
+      if (px[i] > 140 && px[i] > px[i + 1] * 1.8 && px[i] > px[i + 2] * 1.6) red++;
+    }
+    return { issues: DB.issues.slice(), gray, red: red / (px.length / 4), shot: Scene.shotAt(Math.min(time, duration - 1e-4)) };
+  };
+  window.__sheet = (times, columns) => {
+    setPlaying(false);
+    const cell = Math.min(520, 1560 / columns);
+    const ch = Math.round(cell * height / width);
+    const rows = Math.ceil(times.length / columns);
+    const sheet = document.createElement('canvas');
+    sheet.width = cell * columns;
+    sheet.height = (ch + 4) * rows;
+    const s = sheet.getContext('2d');
+    s.fillStyle = '#fff';
+    s.fillRect(0, 0, sheet.width, sheet.height);
+    times.forEach((time, i) => {
+      seek(time);
+      const x = (i % columns) * cell;
+      const y = Math.floor(i / columns) * (ch + 4);
+      s.drawImage(canvas, x + 2, y + 2, cell - 4, ch);
+      s.fillStyle = '#000000b0';
+      s.fillRect(x + 2, y + 2, 170, 22);
+      s.fillStyle = '#fff';
+      s.font = '14px sans-serif';
+      s.fillText(time.toFixed(2) + 's  ' + Scene.shotAt(Math.min(time, duration - 1e-4)), x + 7, y + 18);
+    });
+    return sheet.toDataURL('image/png');
+  };
+  seek(0);
+  setPlaying(playing);
+})();
+</script>
+</html>

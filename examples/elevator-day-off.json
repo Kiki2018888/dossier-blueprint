@@ -1,0 +1,85 @@
+{
+  "title": "电梯请假一天",
+  "format": "9:16",
+  "case": { "no": "河岸-2栋-017", "level": "物业收件", "date": "2031.05.17" },
+  "shots": [
+    {
+      "type": "cover",
+      "title": "电梯请假一天",
+      "subtitle": "河岸里二号楼",
+      "stamp": "收件",
+      "say": "周六早上，二号楼的电梯递来一张请假条。"
+    },
+    {
+      "type": "diagram",
+      "title": "电梯平日班表",
+      "layout": "chain",
+      "nodes": [
+        { "id": "pickup", "label": "一楼", "sub": "接人" },
+        { "id": "home", "label": "八楼", "sub": "送人回家" },
+        { "id": "return", "label": "一楼", "sub": "再接人" }
+      ],
+      "edges": [["pickup", "home", "上行"], ["home", "return", "下行"]],
+      "say": "电梯在楼里干了18年，每天把别人送回家。"
+    },
+    {
+      "type": "document",
+      "heading": "请假条",
+      "lines": [
+        "我想当一天住户。",
+        "我在一楼。傍晚六点，欢迎来敲门。"
+      ],
+      "say": "它也想像住户一样，在家等一回客人。"
+    },
+    {
+      "type": "diagram",
+      "title": "住户登记表",
+      "layout": "chain",
+      "nodes": [
+        { "id": "given", "label": "电梯", "sub": "申请人" },
+        { "id": "address", "label": "门牌空白", "sub": "必填项" },
+        { "id": "result", "label": "退回", "sub": "待补门牌" }
+      ],
+      "edges": [["given", "address"], ["address", "result"]],
+      "focus": "address",
+      "say": "物业只有出厂编号，填不上门牌。"
+    },
+    {
+      "type": "evidence",
+      "items": [
+        { "kind": "note", "title": "物业退件", "text": "请补填住址。设备间现无门牌。" },
+        { "kind": "note", "title": "小满的纸条", "text": "我家是101室。旁边那扇门算100室。" }
+      ],
+      "say": "隔壁的小满撕下一页作业纸，替电梯填表。"
+    },
+    {
+      "type": "diagram",
+      "title": "一楼门牌",
+      "layout": "hub",
+      "nodes": [
+        { "id": "floor", "label": "一楼", "sub": "二号楼" },
+        { "id": "lift", "label": "100室", "sub": "电梯" },
+        { "id": "child", "label": "101室", "sub": "小满" }
+      ],
+      "edges": [["floor", "lift"], ["floor", "child"]],
+      "focus": "lift",
+      "say": "物业钉上了新门牌，刚好挨着小满家的那块。"
+    },
+    {
+      "type": "document",
+      "heading": "一百室来客登记",
+      "lines": [
+        "18:00，小满，带一块蛋糕。",
+        "18:03，六楼顾叔，带一把折叠椅。",
+        "来访事由：**串门**。"
+      ],
+      "say": "第一批客人进门，谁也没想起来按楼层。"
+    },
+    {
+      "type": "close",
+      "line": "100室 · 有人在家",
+      "stamp": "准假",
+      "say": "次日照常上班，邻居开始跟它打招呼。"
+    }
+  ]
+}

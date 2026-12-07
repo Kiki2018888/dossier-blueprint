@@ -1,0 +1,4 @@
+interface:
+  display_name: "密档蓝图"
+  short_description: "谍战/密码/情报题材短动画：档案袋、电报、证据板与蓝图密码盘、路线图交替，只写剧本 JSON，引擎负责全部设计，输出 HTML 与 MP4"
+  default_prompt: "用 $dossier-blueprint 写一个谍战小故事的剧本，构建、检查后导出竖屏 MP4。"
